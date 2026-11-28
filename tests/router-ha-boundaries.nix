@@ -584,6 +584,11 @@ in
             message = "conntrackSync must enable liberal TCP tracking and load nf_conntrack at boot so the sysctl applies.";
           }
           {
+            assertion = builtins.elem "conntrackd.service" config.systemd.services.conntrackd-resync.wantedBy
+              && builtins.elem "conntrackd.service" config.systemd.services.conntrackd-resync.bindsTo;
+            message = "conntrackSync must repeat the startup resync request after every conntrackd start.";
+          }
+          {
             assertion = config.environment.etc ? "conntrackd/conntrackd.conf";
             message = "conntrackSync must install the config at conntrackd's default path for operators.";
           }

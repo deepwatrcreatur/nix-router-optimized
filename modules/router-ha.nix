@@ -1370,6 +1370,26 @@ in
           RestartSec = 2;
         };
       };
+      # WHY: StartupResync sends one request. Right after boot (or a restart
+      # during a transition) the sync port can still be learning on the
+      # switch, and the request is lost: on 2026-11-28 a rebooted BACKUP
+      # missed the MASTER's long-running, flowtable-offloaded flows. Ask
+      # again a few times; a duplicate only makes the peer resend its table.
+      systemd.services.conntrackd-resync = {
+        description = "Repeat conntrackd's resync request while the sync link settles";
+        after = [ "conntrackd.service" ];
+        bindsTo = [ "conntrackd.service" ];
+        wantedBy = [ "conntrackd.service" ];
+        serviceConfig.Type = "oneshot";
+        script = ''
+          for delay in 5 10 15 30; do
+            ${pkgs.coreutils}/bin/sleep "$delay"
+            ${pkgs.coreutils}/bin/timeout 10 ${cts.package}/bin/conntrackd -C ${conntrackdConf} -n \
+              || echo "router-ha: conntrackd -n failed" >&2
+          done
+        '';
+      };
+
       # WHY: keepalived's MASTER transition commits through conntrackd's socket.
       systemd.services.keepalived.wants = [ "conntrackd.service" ];
       systemd.services.keepalived.after = [ "conntrackd.service" ];

@@ -324,6 +324,13 @@ Notes:
   flushes the WAN's IPv4 address, which IgnoreCarrierLoss would otherwise
   keep. `vm-router-ha-conntrack-sync` cuts the MASTER's WAN carrier during a
   stream; without the setting the stream dies.
+- `StartupResync` sends a single request. Right after a boot the sync port
+  can still be learning on the switch (spanning tree), and on the live pair
+  the request was lost: the rebooted BACKUP missed the MASTER's long-running,
+  flowtable-offloaded flows, which send no further events. A
+  `conntrackd-resync` oneshot repeats the request 5, 15, 30 and 60 s after
+  every conntrackd start; a duplicate only makes the peer resend its table.
+  The VM test drops the first request on purpose.
 - `localAddress` must be the sync interface's primary address. conntrackd
   binds only its receive socket; the kernel picks the source of what it
   sends, and the peer's firewall rule accepts only `peerAddress`.

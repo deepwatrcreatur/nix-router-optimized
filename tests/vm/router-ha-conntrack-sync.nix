@@ -220,9 +220,15 @@ mkRouterTest {
     with subtest("a restarted BACKUP gets the offloaded flow by bulk resync"):
         # GOTCHA: a bulk resync copies router1's kernel table, offload bits
         # included (docs/router-ha-pair-guide.md#connection-state-sync).
-        # StartupResync fetches router1's table; nobody asks by hand.
+        # StartupResync fetches router1's table; nobody asks by hand. The first
+        # request is lost on purpose (a sync port still learning after boot
+        # drops it), so the repeated requests must fill the cache.
+        router2.succeed("nft add table inet blocksync && nft add chain inet blocksync out '{ type filter hook output priority 0; }' && nft add rule inet blocksync out udp dport 3780 drop")
         router2.succeed("systemctl restart conntrackd.service")
-        router2.wait_until_succeeds("conntrackd -e 2>/dev/null | grep 'dport=${toString streamPort}' | grep -q OFFLOAD", timeout=30)
+        time.sleep(12)
+        router2.fail("conntrackd -e 2>/dev/null | grep 'dport=${toString streamPort}' | grep -q OFFLOAD")
+        router2.succeed("nft delete table inet blocksync")
+        router2.wait_until_succeeds("conntrackd -e 2>/dev/null | grep 'dport=${toString streamPort}' | grep -q OFFLOAD", timeout=60)
 
     with subtest("MASTER power loss: the stream continues through router2"):
         router1.crash()
