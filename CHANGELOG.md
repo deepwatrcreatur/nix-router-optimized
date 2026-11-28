@@ -8,7 +8,12 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ## Unreleased
 
-Everything merged to `main` since v0.10.0 (2026-04-24).
+Nothing yet.
+
+## v0.11.0 (2026-11-28)
+
+Everything merged to `main` since v0.10.0 (2026-04-24). Release notes:
+[`docs/releases/v0.11.0.md`](docs/releases/v0.11.0.md).
 
 ### Breaking
 
@@ -19,6 +24,8 @@ Everything merged to `main` since v0.10.0 (2026-04-24).
   interface and configured nothing. Kea HA is configured under `services.router-kea.dhcp4.ha`,
   and its port is now open to the peer only. (#156)
 - Routed interfaces default `IPv6AcceptRA` to false.
+- `dns-zone` writes an SSH client entry only for static hosts with `ssh = true`; before, every
+  static host (cameras, access points, the apex) got one. (#181)
 
 ### Added
 
@@ -31,7 +38,11 @@ Everything merged to `main` since v0.10.0 (2026-04-24).
   - IPv6 RAs from a virtual link-local;
   - VRRP unicast peers for LANs that drop VRRP multicast;
   - Kea `dhcp4.ha.mode = "hot-standby"`;
-  - Technitium zone replication that follows VRRP.
+  - Technitium zone replication that follows VRRP;
+  - connection-state sync with conntrackd (`conntrackSync`): FTFW over unicast UDP, committed
+    before the WAN comes up, flowtable-offloaded flows included, resync requests repeated
+    while the sync link settles, the WAN kept through carrier loss until the health-check
+    handover, and liberal TCP window tracking. (#202, #204, #206, #207)
 - **New modules:**
   - `router-dhcp-relay` (option 82);
   - `router-multicast` (IGMP proxy for IPTV);
@@ -43,14 +54,24 @@ Everything merged to `main` since v0.10.0 (2026-04-24).
   - `router-apply`, a commit-confirm style switch with auto-revert;
   - `routerctl` subcommands for HA, leases, DNS and routes;
   - a Router Hardware Grafana dashboard with NIC and SFP sensors;
-  - `*File` secret options so modules work without agenix.
+  - `*File` secret options so modules work without agenix;
+  - `router-security-hardened`: configurable `rp_filter` (loose for VRRP and multi-WAN) and a
+    configurable module blacklist. (#191)
 - **Dashboard:**
   - authenticated service control;
   - inventory and reservation views;
   - light theme;
   - configurable gateway-health targets (`gatewayHealth.targets`).
-- **Tests:** a multi-node QEMU harness and 14 VM tests, including HA pair failover, Kea HA,
-  DHCP relay, IPsec, multicast and IPv6 downstream.
+- **Tests:** a multi-node QEMU harness and 15 VM tests, including HA pair failover, Kea HA,
+  connection-state sync (power loss, fail-back, keepalived stop, WAN cable pull), DHCP relay,
+  IPsec, multicast and IPv6 downstream. The HA tests are mutation-checked.
+
+### Docs
+
+- CHANGELOG, a stability policy ([`docs/STABILITY.md`](docs/STABILITY.md)), a README quickstart
+  with an eval check of its default module set, and GitHub releases for the earlier tags. (#201)
+- HA prior art for one dynamic WAN address (#184), the ecosystem comparison with OPNsense and
+  VyOS (revisions 5 and 6, #199, #203), and a guide section on switches between the routers.
 
 ### Fixed
 
@@ -58,6 +79,12 @@ Everything merged to `main` since v0.10.0 (2026-04-24).
 - `tailscaled-autoconnect` retries after a start timeout. (#192)
 - Pangolin's gerbil is pinned to 1.5.2 or later, so stopping it no longer panics. (#198)
 - `dns-zone` no longer touches Secondary zones or zones owned by VRRP. (#188)
+- inadyn waits for the WAN's default route after a VRRP promotion instead of hanging until
+  demotion killed it and left a failed unit. (#204)
+- Pangolin 1.24's AI gateway no longer collides with `internal_port`. (#183)
+- `router-observability`: `enableVector` follows the ulogd output plugin, so Vector is not
+  reported enabled when it can never start. (#177)
+- Monitoring ships its built-in alert rules as `ruleFiles`. (#172)
 
 [`docs/releases/v0.7.0.md`](docs/releases/v0.7.0.md) was written on 2026-04-26 for a
 v0.7.0 that was never tagged. It describes features that are part of this section.
@@ -66,6 +93,7 @@ v0.7.0 that was never tagged. It describes features that are part of this sectio
 
 | Version | Date | Notes |
 | :--- | :--- | :--- |
+| v0.11.0 | 2026-11-28 | [Router HA proven on hardware: VRRP pair, connection-state sync, 15 VM tests](docs/releases/v0.11.0.md) |
 | v0.10.0 | 2026-04-24 | [Kea HA local address, lease commands, `outboundInterface`](docs/releases/v0.10.0.md) |
 | v0.6.0 | 2026-03-14 | [Declarative Technitium blocklists](docs/releases/v0.6.0.md) |
 | v0.5.0 | 2026-03-14 | [Dashboard phase 5, threaded backend, monitoring fixes](docs/releases/v0.5.0.md) |
