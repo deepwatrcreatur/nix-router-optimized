@@ -152,7 +152,7 @@ only in tests · ❌ absent · ❓ not covered by the sources read.
 | Two nodes sharing one DHCP-assigned WAN address | ✅ WAN only on the MASTER, cloned MAC and shared DHCP identity, no RELEASE, WAN health yield; lease and /56 kept in every live drill | 🟡 community hook script or plugin, reported to break across upgrades | 🟡 operator-written transition scripts | ❌ |
 | IPv6 RAs across failover | ✅ virtual link-local router address that moves with the MASTER | ❓ | ❓ | ❌ |
 | Fail-back control | ✅ `preemptDelay` plus a start gate that waits for the peer; proven by power-cut drills | ✅ CARP advskew and preempt | ✅ `preempt-delay` | ❌ |
-| Connection-state sync | ✅ conntrackd FTFW, flowtable-offloaded flows included; a live fail-back kept NATed IPv4 and IPv6 downloads running. a cable pull on the MASTER's WAN keeps them too (`IgnoreCarrierLoss` until the health-check handover) | ✅ pfsync, years of field use | ✅ conntrack-sync | ❌ |
+| Connection-state sync | ✅ conntrackd FTFW, flowtable-offloaded flows included; a live power cut of the MASTER and the fail-back after it kept NATed IPv4 and IPv6 downloads running (2026-11-28). a cable pull on the MASTER's WAN keeps them too (`IgnoreCarrierLoss` until the health-check handover) | ✅ pfsync, years of field use | ✅ conntrack-sync | ❌ |
 | DHCP server HA | ✅ Kea HA, hot-standby or load-balancing; live | 🟡 Kea HA available; forum reports of instability after upgrades | 🟡 DHCPv6 server not supported with HA (1.4, forum) | ❌ |
 | Services that must run on one node | ✅ typed single-active ownership (DDNS, UPnP, RAs, Kea D2, DNS zones, Pangolin, any unit) | 🟡 per service, mostly manual | 🟡 transition scripts | ❌ |
 | Config sync between nodes | ✅ not needed: both nodes build from the same expression | ✅ XMLRPC sync from the primary | 🟡 config-sync, manual or scripted | n/a |
@@ -160,7 +160,7 @@ only in tests · ❌ absent · ❓ not covered by the sources read.
 | Web UI | 🟡 read-mostly dashboard plus `routerctl --json`; no configuration in the browser | ✅ full configuration GUI | ❌ none by default | ❌ |
 | Breadth | ✅ 56 modules (VPNs, IPsec, BGP, multi-WAN, SQM, DNS, IDS hooks, tunnels) | ✅ large plugin catalogue | ✅ broad routing feature set | 🟡 narrow |
 | Automated tests | ✅ 15 NixOS VM tests, most multi-node, and 378 eval checks in CI; mutation checks for the HA tests | ✅ project CI | ✅ smoketests | 🟡 few |
-| Releases and stability promise | 🟡 0.x releases with a changelog and a stability policy (`docs/STABILITY.md`); options may change between minor releases | ✅ two major releases a year, frequent updates | 🟡 LTS images for subscribers; rolling releases free | ❌ |
+| Releases and stability promise | 🟡 0.x releases with a changelog and a stability policy (`docs/STABILITY.md`); options may change between minor releases; latest v0.11.0 (2026-11-28) | ✅ two major releases a year, frequent updates | 🟡 LTS images for subscribers; rolling releases free | ❌ |
 | Who it suits | someone who already runs NixOS and wants the router in the same repository | anyone who wants an appliance with a GUI | network engineers who want a router OS with a CLI | their authors |
 
 **Where it leads:** reproducible whole-system builds and rollback; HA for the

@@ -233,6 +233,33 @@ and start the BACKUP. The gateway is down from the MASTER's keepalived
 restart until it starts again, which with `peerWaitSec` includes the full
 wait, because the stopped peer sends nothing.
 
+## Switches Between the Routers
+
+Most home and small-office pairs connect through cheap switches, managed or
+not, often more than one between the two routers. Three switch behaviours
+broke or delayed failover on the maintainer's pair; none needs switch
+configuration to work around.
+
+| Switch behaviour | Symptom | What router-ha does |
+| --- | --- | --- |
+| VRRP multicast (224.0.0.18, ff02::12) dropped on some ports, one way, while UDP multicast and unicast pass. Seen on a managed switch and on "unmanaged" switches that snoop IGMP internally | a node never hears its peer: it takes over about 3 s after every start, ignoring `preemptDelay`, and both nodes can be MASTER | set [`unicastPeers`](#unicast-peers) on both nodes |
+| A port does not forward for several seconds after link-up (spanning tree listening and learning on managed switches; also slow link negotiation) | after a reboot the preferred node hears nothing, takes over at once, or misses the peer's connection table | [`peerWaitSec`](#peer-wait) holds keepalived until the peer is heard; `conntrackSync` repeats its resync request for a minute |
+| A WAN switch or media converter whose upstream link drops while the router's link stays up | the MASTER has carrier but no internet | [`wan.healthCheck`](#wan-health-tracking-wanhealthcheck) hands over within seconds |
+
+Checks before trusting a pair, from a node with its keepalived stopped while
+the other is MASTER:
+
+```sh
+tcpdump -i <vrrpInterface> -c 3 -n 'ip proto 112'      # adverts arrive? if not: unicastPeers
+journalctl -u keepalived -b | grep -E 'heard|Entering' # after a reboot: BACKUP, not MASTER
+```
+
+If the switch is managed and you can change it, edge (portfast) ports for
+both routers' LAN and sync links shorten every boot, and disabling multicast
+filtering on their ports removes the need for `unicastPeers`. With unmanaged
+switches, rely on the options above; the drills in the homelab ran through
+several unmanaged switches and one managed one.
+
 ## Connection State Sync
 
 Without state sync, the new MASTER has no conntrack entries for flows the old
