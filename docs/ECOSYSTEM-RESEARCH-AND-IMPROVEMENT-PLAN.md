@@ -5,7 +5,7 @@
 **Homelab Consumers Analyzed**: `router` (Primary, Proxmox VM / igc 2.5G) and `elitedesk` (Standby, HP EliteDesk 8300 SFF / X520 10G SFP+)  
 **Infrastructure Context**: Migration from `unified-nix-configuration` to `nix-clan-homelab` (Clan-core, Den aspects, `clan vars`, `deploy-rs`)  
 **Date**: November 2026 (revision 1)  
-**Revised**: 2026-11-19 (revision 2: panel review, see §0); 2026-11-21 (revision 3: shipped work, see §0.2.1); 2026-11-25 (revision 4: HA prior art, see §0.1); 2026-11-27 (revision 5: VRRP live on hardware, how the project compares, see §0.2.2–§0.2.3); 2026-11-28 (revision 6: connection-state sync live, comparison chart with status marks, see §0.2.3)  
+**Revised**: 2026-11-19 (revision 2: panel review, see §0); 2026-11-21 (revision 3: shipped work, see §0.2.1); 2026-11-25 (revision 4: HA prior art, see §0.1); 2026-11-27 (revision 5: VRRP live on hardware, how the project compares, see §0.2.2–§0.2.3); 2026-11-28 (revision 6: connection-state sync live, comparison chart with status marks, see §0.2.3); 2026-11-30 (revision 7: FortiGate column and roadmap, see §0.2.3 and §0.3.1)  
 
 ---
 
@@ -27,6 +27,7 @@ input, with factual errors corrected in place (marked *[rev 2]*).
 | 4 | 2026-11-25 | Claude | Single-WAN-address HA prior art (OPNsense, NethSecurity, VyOS, Kea) and the decisions it led to: [`router-ha-prior-art.md`](./router-ha-prior-art.md); pointer added in §3.5 |
 | 5 | 2026-11-27 | Claude | §0.2.2 lists #177–#198 and the live VRRP pair with measured drills; §0.2.3 compares the project with OPNsense, VyOS and the Nix router projects as of today; stale statements in §0.2 and the §3 matrix are marked *[rev 5]* |
 | 6 | 2026-11-28 | Claude | §0.2.2 adds #200–#202 and the live conntrackd result; §0.2.3 becomes a status-marked chart with release and safe-change rows and a gap list with bead ids |
+| 7 | 2026-11-30 | Claude, after a six-voice panel ([discussion 24](discussions/24-fortigate-comparison-and-roadmap.md)) | §0.2.3 adds a FortiGate column and a rolling-upgrades row; corrections to this project, OPNsense and VyOS cells; roadmap in §0.3.1 |
 
 ### 0.2 State of the project as of 2026-11-19
 
@@ -133,35 +134,39 @@ The flake now has 393 checks, 15 of them NixOS VM tests.
   every start (#196, #197); a deploy over the management address cut its own
   SSH session when the VIP moved (nix-clan-homelab #102).
 
-#### 0.2.3 How the project compares (revision 6, 2026-11-28)
+#### 0.2.3 How the project compares (revision 7, 2026-11-30)
 
 What each project does for a home or small-office edge router. Facts about
 other projects come from their documentation, from
-[`router-ha-prior-art.md`](./router-ha-prior-art.md) and from
-[`FREEBSD-OPNSENSE-COMPARISON.md`](./FREEBSD-OPNSENSE-COMPARISON.md). No
-throughput benchmarks have been run, so none are claimed.
+[`router-ha-prior-art.md`](./router-ha-prior-art.md),
+[`FREEBSD-OPNSENSE-COMPARISON.md`](./FREEBSD-OPNSENSE-COMPARISON.md) and, for
+FortiGate, from [discussion 24](discussions/24-fortigate-comparison-and-roadmap.md)
+(FortiOS 7.x/8.0 documentation). No throughput benchmarks have been run, so
+none are claimed; FortiGate's NP/CP ASICs are a real throughput advantage
+this chart does not measure.
 
 Marks: ✅ built in and proven · 🟡 partial, needs operator work, or proven
 only in tests · ❌ absent · ❓ not covered by the sources read.
 
-| Concern | `nix-router-optimized` | OPNsense | VyOS | Nix router repos (§3) |
-| --- | --- | --- | --- | --- |
-| Configuration model | ✅ whole system from one Nix expression; atomic switch; boot-menu rollback | ✅ web GUI over `config.xml` | ✅ CLI with commit, compare and rollback of its config tree | ✅ Nix modules |
-| Safe change and rollback | ✅ `router-apply` auto-revert; deploy-rs magic rollback in the homelab | 🟡 config history and backups; no automatic revert | ✅ `commit-confirm` | 🟡 generation rollback only |
-| Gateway redundancy | ✅ VRRP, multicast or unicast; live pair since 2026-11-25 | ✅ CARP | ✅ VRRP | ❌ |
-| Two nodes sharing one DHCP-assigned WAN address | ✅ WAN only on the MASTER, cloned MAC and shared DHCP identity, no RELEASE, WAN health yield; lease and /56 kept in every live drill | 🟡 community hook script or plugin, reported to break across upgrades | 🟡 operator-written transition scripts | ❌ |
-| IPv6 RAs across failover | ✅ virtual link-local router address that moves with the MASTER | ❓ | ❓ | ❌ |
-| Fail-back control | ✅ `preemptDelay` plus a start gate that waits for the peer; proven by power-cut drills | ✅ CARP advskew and preempt | ✅ `preempt-delay` | ❌ |
-| Connection-state sync | ✅ conntrackd FTFW, flowtable-offloaded flows included; a live power cut of the MASTER and the fail-back after it kept NATed IPv4 and IPv6 downloads running (2026-11-28). a cable pull on the MASTER's WAN keeps them too (`IgnoreCarrierLoss` until the health-check handover) | ✅ pfsync, years of field use | ✅ conntrack-sync | ❌ |
-| DHCP server HA | ✅ Kea HA, hot-standby or load-balancing; live | 🟡 Kea HA available; forum reports of instability after upgrades | 🟡 DHCPv6 server not supported with HA (1.4, forum) | ❌ |
-| Services that must run on one node | ✅ typed single-active ownership (DDNS, UPnP, RAs, Kea D2, DNS zones, Pangolin, any unit) | 🟡 per service, mostly manual | 🟡 transition scripts | ❌ |
-| Config sync between nodes | ✅ not needed: both nodes build from the same expression | ✅ XMLRPC sync from the primary | 🟡 config-sync, manual or scripted | n/a |
-| Monitoring and alerting | ✅ Prometheus, Grafana, Netdata, Vector/ulogd; Alertmanager with ntfy, email and webhooks; healthchecks watchdog; in the homelab the pair is the redundant alerting hub for every host | 🟡 RRD graphs and Monit | 🟡 exporters and Telegraf as services | 🟡 Vector/ulogd (joshpearce) |
-| Web UI | 🟡 read-mostly dashboard plus `routerctl --json`; no configuration in the browser | ✅ full configuration GUI | ❌ none by default | ❌ |
-| Breadth | ✅ 56 modules (VPNs, IPsec, BGP, multi-WAN, SQM, DNS, IDS hooks, tunnels) | ✅ large plugin catalogue | ✅ broad routing feature set | 🟡 narrow |
-| Automated tests | ✅ 15 NixOS VM tests, most multi-node, and 378 eval checks in CI; mutation checks for the HA tests | ✅ project CI | ✅ smoketests | 🟡 few |
-| Releases and stability promise | 🟡 0.x releases with a changelog and a stability policy (`docs/STABILITY.md`); options may change between minor releases; latest v0.11.0 (2026-11-28) | ✅ two major releases a year, frequent updates | 🟡 LTS images for subscribers; rolling releases free | ❌ |
-| Who it suits | someone who already runs NixOS and wants the router in the same repository | anyone who wants an appliance with a GUI | network engineers who want a router OS with a CLI | their authors |
+| Concern | `nix-router-optimized` | OPNsense | VyOS | FortiGate | Nix router repos (§3) |
+| --- | --- | --- | --- | --- | --- |
+| Configuration model | ✅ whole system from one Nix expression; atomic switch; boot-menu rollback | ✅ web GUI over `config.xml` | ✅ CLI with commit, compare and rollback of its config tree | ✅ GUI, CLI and REST API over one config tree; saved revisions; imperative, FortiManager for fleets | ✅ Nix modules |
+| Safe change and rollback | ✅ `router-apply` auto-revert; deploy-rs magic rollback in the homelab; per node, not pair-aware | 🟡 config history and backups; no automatic revert | ✅ `commit-confirm` | 🟡 opt-in `cfg-save revert` reverts unsaved changes after a timeout; automatic saving is the default; not health-gated | 🟡 generation rollback only |
+| Rolling HA upgrades | 🟡 per-node deploys with health checks and proven handover; the operator sequences them | 🟡 CARP maintenance mode, then upgrade each node by hand | ❓ | ✅ uninterruptible upgrade (default): secondaries first, then the old primary; the primary keeps serving if they fail | ❌ |
+| Gateway redundancy | ✅ VRRP, multicast or unicast; live pair since 2026-11-25 | ✅ CARP (unicast since 24.7) | ✅ VRRP | ✅ FGCP active-passive or active-active, virtual MACs; identical models and firmware | ❌ |
+| Two nodes sharing one DHCP-assigned WAN address | ✅ WAN only on the MASTER, cloned MAC and shared DHCP identity, no RELEASE, WAN health yield; lease and /56 kept in every live drill | 🟡 community hook script or plugin, reported to break across upgrades | 🟡 operator-written transition scripts | 🟡 DHCP (and PPPoE, active-passive only) client on cluster interfaces with a virtual MAC, enabled after the cluster forms; lease and DHCPv6-PD continuity across failover not documented | ❌ |
+| IPv6 RAs across failover | ✅ virtual link-local router address that moves with the MASTER | 🟡 radvd from a CARP link-local VIP; seamless only with static prefixes | ❓ | ❓ | ❌ |
+| Fail-back control | ✅ `preemptDelay` plus a start gate that waits for the peer; proven by power-cut drills | ✅ CARP advskew and preempt | ✅ `preempt-delay` | ✅ `override` with priority and `override-wait-time`; without `override`, uptime decides | ❌ |
+| Connection-state sync | ✅ conntrackd FTFW, flowtable-offloaded flows included; a live power cut of the MASTER and the fail-back after it kept NATed IPv4 and IPv6 downloads running (2026-11-28). A cable pull on the MASTER's WAN keeps them too (`IgnoreCarrierLoss` until the health-check handover) | ✅ pfsync, years of field use | ✅ conntrack-sync | ✅ session pickup, years of field use: off by default; TCP, with UDP/ICMP opt-in; sessions ending on the box are not kept | ❌ |
+| DHCP server HA | ✅ Kea HA (DHCPv4), hot-standby or load-balancing; live | ✅ Kea HA with lease sync | ✅ DHCPv4 failover with lease sync (active-passive or active-active); DHCPv6 not covered | ✅ the primary serves and syncs the lease database to the other members | ❌ |
+| Services that must run on one node | ✅ typed single-active ownership (DDNS, UPnP, RAs, Kea D2, DNS zones, Pangolin, any unit) | 🟡 per service, mostly manual | 🟡 transition scripts | ✅ one control plane: built-in services follow the primary | ❌ |
+| Config sync between nodes | 🟡 both nodes build from the same expression but activate independently; generation skew is not yet detected | ✅ XMLRPC sync from the primary | 🟡 config-sync of selected sections, triggered by commit | ✅ automatic for cluster-wide settings, per-table checksums show what differs | n/a |
+| Monitoring and alerting | ✅ Prometheus, Grafana, Netdata, Vector/ulogd; Alertmanager with ntfy, email and webhooks; healthchecks watchdog. In the homelab (not the module set) the pair is the redundant alerting hub for every host | 🟡 RRD graphs and Monit; exporters as plugins | 🟡 exporters and Telegraf as services | ✅ logs, FortiView, automation stitches, SD-WAN SLA logs; long history needs a disk model or FortiAnalyzer | 🟡 Vector/ulogd (joshpearce) |
+| Web UI | 🟡 read-mostly dashboard plus `routerctl --json`; no configuration in the browser | ✅ full configuration GUI | ❌ none by default | ✅ full configuration GUI | ❌ |
+| Breadth | ✅ 56 modules (VPNs, IPsec, BGP, multi-WAN, SQM, DNS, IDS hooks, tunnels) | ✅ large plugin catalogue | ✅ broad routing feature set | ✅ NGFW (IPS, application control, web/DNS filtering, AV, TLS inspection), SD-WAN with SLAs, VPN, ZTNA, VDOMs; security feeds need FortiGuard subscriptions | 🟡 narrow |
+| Automated tests | ✅ 15 NixOS VM tests, most multi-node, and about 380 eval checks in CI; mutation checks for the HA tests | ✅ project CI | ✅ smoketests | ❓ vendor QA, not public | 🟡 few |
+| Releases and stability promise | 🟡 0.x releases with a changelog and a stability policy (`docs/STABILITY.md`); options may change between minor releases; latest v0.11.0 (2026-11-28) | ✅ two major releases a year, frequent updates | 🟡 LTS images for subscribers; rolling releases free | ✅ Feature and Mature firmware designations with end-of-support dates; a record of critical, exploited CVEs (for example CVE-2022-42475, CVE-2024-21762) | ❌ |
+| Who it suits | someone who already runs NixOS and wants the router in the same repository | anyone who wants an appliance with a GUI | network engineers who want a router OS with a CLI | businesses with a hardware and subscription budget that want a supported NGFW appliance | their authors |
 
 **Where it leads:** reproducible whole-system builds and rollback; HA for the
 common residential case of one dynamic WAN address, which OPNsense and VyOS
@@ -171,6 +176,17 @@ checked by multi-node VM tests with mutation checks and by live drills; and,
 in a fleet built with Nix, the router pair doubling as the redundant
 alerting hub for every other host.
 
+**Where FortiGate leads it:**
+
+- uninterruptible, secondary-first upgrades of a pair;
+- per-table checksums that show configuration drift between members;
+- IPsec SA sync across failover;
+- a full configuration GUI;
+- policy-attached NGFW inspection (paid feeds);
+- ASIC throughput.
+
+The roadmap in §0.3.1 takes the first two and the VPN question; the rest is out of scope (§0.3.1).
+
 **Where it trails, and the open work:**
 
 | Gap | Effect | Tracking |
@@ -179,6 +195,8 @@ alerting hub for every other host.
 | One production deployment | ISP and switch variety barely sampled; the VRRP-multicast switch problem surfaced only in a live drill | more deployments |
 | Outage cost of keepalived changes on the MASTER | changing VRRP transport or the keepalived unit moves the gateway; seconds with the current deploy path | accepted |
 | Field age | conntrackd sync and unicast VRRP are days old; OPNsense's pfsync and VyOS's conntrack-sync have years of use | time |
+| No pair-level view or rollout | readiness, skew and upgrades are per node; FortiGate shows sync status and upgrades a pair in order | `router-8gk`, `router-23p`, `router-bdw`, nix-clan-homelab `nch-sny.54` |
+| No partition guard | if the VRRP path is cut between two healthy nodes, both can own the WAN | `router-yhk` |
 
 **Not done** *[rev 3: the three items below were fixed in #156, #155 and #153]*:
 
@@ -236,6 +254,32 @@ and is the preferred VRRP member (priority 110); see §0.2.2.]*
 The panel was unanimous: hardware validation and plain failover correctness
 come before session preservation or performance work. New proposals feed
 discussion 20's roadmap instead of competing with it.
+
+#### 0.3.1 Roadmap after the FortiGate comparison (2026-11-30)
+
+From [discussion 24](discussions/24-fortigate-comparison-and-roadmap.md), a six-voice panel:
+
+| Order | Work | Bead |
+| --- | --- | --- |
+| 1 | Pair readiness view (`routerctl ha --pair --json`, `ready` with reasons) | `router-8gk` |
+| 2 | Planned handover primitive (`routerctl ha handover`) | `router-23p` |
+| 3 | Standby-first pair rollout in the homelab's `fleet-deploy` | nix-clan-homelab `nch-sny.54` |
+| 4 | Partition guard (one WAN owner when the VRRP path is cut) | `router-yhk` |
+| 5 | HA event timeline, WAN quality metrics, HA alert rules | `router-se3` |
+| 6 | Generation and shared-policy fingerprint | `router-bdw` |
+| 7 | Service HA classes (preferred-node services such as Pangolin) | `router-avh` |
+| 8 | VPN continuity across failover, measured | `router-m91` |
+| 9 | Single-active PPPoE WAN ownership | `router-xqw` |
+| 10 | Inspection profiles per zone, alert-only (deferred) | `router-h99` |
+
+**Rejected, unanimously:**
+
+- active-active forwarding;
+- VDOMs;
+- ASIC parity;
+- subscription UTM, AV and TLS inspection;
+- a configuration GUI;
+- SLA-based path steering while there is one uplink.
 
 ### 0.4 Verdicts on the §4 proposals
 

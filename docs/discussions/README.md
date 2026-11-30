@@ -27,6 +27,7 @@ This directory contains deliberative transcripts on complex architectural or pro
 | [21](./21-ecosystem-plan-review.md) | Review of the Ecosystem Research and Improvement Plan | 2026-11-19 | Closed |
 | [22](./22-vyos-parity-plan-review.md) | Review of the VyOS Feature Parity Plan | 2026-11-20 | Closed |
 | [23](./23-clan-inventory-integration.md) | Clan Integration Through Clan's Inventory, and What Would Attract Users | 2026-11-25 | Closed |
+| [24](./24-fortigate-comparison-and-roadmap.md) | FortiGate in the Comparison, and a Roadmap From It | 2026-11-30 | Closed |
 
 
 ## Methodology
