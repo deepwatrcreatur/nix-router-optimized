@@ -161,6 +161,25 @@ mkRouterTest {
         assert not wan_up(router2)
         client.wait_until_succeeds("ping -c1 -W1 10.0.10.1")
 
+    with subtest("restarting router-ha-ra-owner on MASTER keeps the delegated-prefix unreachable route"):
+        # WHY: nch-sny.36.10 — restarting router-ha-ra-owner runs two LAN
+        # reconfigures (stop removes drop-in + reload; start adds drop-in +
+        # reload) while the WAN is already up with a PD lease.
+        before_pd_route = router1.wait_until_succeeds(
+            "ip -6 route show | grep -E '^unreachable 2001:db8:[0-9a-f:]+/56 dev lo proto dhcp'",
+            timeout=30,
+        ).strip()
+        router1.succeed("systemctl restart router-ha-ra-owner.service")
+        router1.wait_until_succeeds("systemctl is-active router-ha-ra-owner.service", timeout=30)
+        router1.wait_until_succeeds(
+            f"ip -6 route show | grep -qF '{before_pd_route}'",
+            timeout=30,
+        )
+        wait_pd(router1)
+        assert delegated(router1) == pd, f"ra-owner restart changed the prefix to {delegated(router1)}"
+        assert releases6() == 0, "ra-owner restart released the DHCPv6 lease"
+        assert releases() == 0, "ra-owner restart released the DHCPv4 lease"
+
     with subtest("reapplying the MASTER's WAN config keeps its leases"):
         # A deploy that changes the WAN .network makes networkd reconfigure
         # the link while it is up and restart its DHCP clients.
