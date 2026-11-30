@@ -605,6 +605,20 @@ let
       ) ra.networks}
       ${optionalString (vll != null && enable) (vllScript true)}
       ${pkgs.systemd}/bin/networkctl reload ${optionalString (!enable) "|| true"}
+      ${optionalString (enable && cfg.wan.enable) ''
+        # WHY: nch-sny.36.10 — systemd-networkd drops the WAN's DHCPv6-PD
+        # `unreachable <prefix>/<len> dev lo proto dhcp` route when a downstream
+        # LAN link is reconfigured by `networkctl reload`. If the WAN already
+        # holds a delegated prefix and its unreachable route is missing,
+        # reconfigure the WAN so networkd re-installs and tracks the route
+        # (SendRelease=no keeps the existing IPv4 and PD leases intact).
+        if ${pkgs.systemd}/bin/networkctl status --json=short ${escapeShellArg cfg.wan.interface} 2>/dev/null \
+          | ${pkgs.jq}/bin/jq -e '(.DHCPv6Client.Prefixes // []) | length > 0' >/dev/null 2>&1; then
+          if ! ${pkgs.iproute2}/bin/ip -6 route show proto dhcp | ${pkgs.gnugrep}/bin/grep -q '^unreachable '; then
+            ${pkgs.systemd}/bin/networkctl reconfigure ${escapeShellArg cfg.wan.interface}
+          fi
+        fi
+      ''}
     '';
 in
 {
