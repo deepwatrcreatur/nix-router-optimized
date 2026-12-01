@@ -8,6 +8,17 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ## Unreleased
 
+### Internal
+
+- New `modules/lib/shell.nix`: `writeCheckedShellScript` builds the same file
+  as `pkgs.writeShellScript` but fails the build on any `shellcheck` finding.
+  `router-ha` uses it for all its scripts. Other modules follow
+  (bead `router-zh9`). Findings that depend on the generated configuration
+  (SC2034, SC2043, SC2050, SC2157, SC2193, SC2194, SC2329) are skipped so a
+  user's configuration cannot fail where the tests pass. New checks:
+  `shell-lib-checked-script`, and `router-ha-scripts-build`, which builds
+  every router-ha script (eval checks never build them).
+
 ### Fixed
 
 - `services.router-technitium.rfc2136`: the default update security policy

@@ -206,6 +206,51 @@ in
         ]
       );
 
+  # Builds keepalived's config (every notify and transition script) and the
+  # router-ha units with most features on, so their shellcheck runs in CI.
+  router-ha-scripts-build = eval.mkNixosUnitsBuildCheck "router-ha-scripts" [
+    "keepalived"
+    "router-ha"
+    "conntrackd"
+    "inadyn"
+    "miniupnpd"
+  ] ([ self.nixosModules.router-bgp ] ++ pair {
+    ha = {
+      unicastPeers = [ "10.10.10.3" ];
+      peerWaitSec = 60;
+      routerAdvertisements.mode = "vrrp-owner";
+      wan = {
+        enable = true;
+        interface = "wan0";
+        clonedMac = "02:00:00:00:00:01";
+        # One target: the probe loop is a single-item loop (SC2043), which
+        # must not fail the build.
+        healthCheck = {
+          enable = true;
+          targets = [ "1.1.1.1" ];
+        };
+      };
+      conntrackSync = {
+        enable = true;
+        interface = "lan0";
+        localAddress = "10.10.10.2";
+        peerAddress = "10.10.10.3";
+      };
+      singleActiveUnits = [ "example-owned.service" ];
+    };
+    extra = lib.recursiveUpdate (lib.recursiveUpdate ddns upnp) {
+      services.router-ddns.ha.singleActiveOwner = true;
+      services.router-upnp.ha.singleActiveOwner = true;
+      services.router-bgp = {
+        enable = true;
+        asn = 65001;
+        neighbors."10.10.10.9".remoteAs = 65002;
+        ha.singleActiveOwner = true;
+      };
+      systemd.services.example-owned.script = "true";
+    };
+  });
+
   router-ha-ra-unset-fails-eval = eval.mkNixosEvalFailureCheck "router-ha-ra-unset" (pair { });
 
   router-ha-ra-unknown-network-fails-eval = eval.mkNixosEvalFailureCheck "router-ha-ra-unknown-network" (pair {
