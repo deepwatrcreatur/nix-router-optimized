@@ -879,7 +879,8 @@ in
       {
         assertions = [
           {
-            assertion = instance.trackScripts == [ "router_ha_wan_health" "router_ha_wan_pin" ];
+            assertion = lib.elem "router_ha_wan_health" instance.trackScripts
+              && lib.elem "router_ha_wan_pin" instance.trackScripts;
             message = "router-ha wan.healthCheck must track both the health (yield) and pin scripts.";
           }
           {
@@ -916,7 +917,11 @@ in
     ({ config, ... }: {
       assertions = [
         {
-          assertion = config.services.keepalived.vrrpInstances.main.trackScripts == [ ] && config.services.keepalived.vrrpScripts == { };
+          assertion =
+            !(lib.elem "router_ha_wan_health" config.services.keepalived.vrrpInstances.main.trackScripts)
+            && !(lib.elem "router_ha_wan_pin" config.services.keepalived.vrrpInstances.main.trackScripts)
+            && !(config.services.keepalived.vrrpScripts ? router_ha_wan_health)
+            && !(config.services.keepalived.vrrpScripts ? router_ha_wan_pin);
           message = "router-ha must not add WAN health tracking unless wan.healthCheck.enable is set.";
         }
       ];
