@@ -514,6 +514,10 @@ KEA_DHCP4_SOCKET = "/run/kea/dhcp4.sock"
 KEA_DHCP4_LEASES = "/var/lib/kea/dhcp4.leases"
 TECHNITIUM_TOKEN_FILE = "/var/lib/private/technitium-dns-server/nix-router-api-token"
 TECHNITIUM_API = "http://127.0.0.1:5380/api"
+HA_PAIR_CONFIG_FILE = "/etc/router-ha/pair.json"
+HA_CONNTRACK_LAST_SYNC_FILE = "/run/router-ha/conntrack-last-sync"
+KEA_HEALTHY_STATES = frozenset({"load-balancing", "hot-standby"})
+DEFAULT_CONNTRACK_MAX_AGE = 300
 
 
 def unavailable(reason, **extra):
@@ -583,15 +587,133 @@ def get_kea_ha_state():
     }
 
 
-def get_ha_data():
+def read_pair_config(path=HA_PAIR_CONFIG_FILE):
+    raw = read_text(path)
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
+def parse_conntrackd_cache_stats(text):
+    """Parse `conntrackd -s cache` into (internal_active, external_active)."""
+    internal = None
+    external = None
+    section = None
+    for line in text.splitlines():
+        if line.startswith("cache:internal"):
+            section = "internal"
+        elif line.startswith("cache:external"):
+            section = "external"
+        m = re.search(r"active objects:\s+(\d+)", line)
+        if m:
+            val = int(m.group(1))
+            if section == "internal":
+                internal = val
+            elif section == "external":
+                external = val
+    return internal, external
+
+
+def parse_conntrackd_network_stats(text):
+    """Parse `conntrackd -s network` into (packets_sent, packets_recv)."""
+    m = re.search(r"(\d+)\s+Pckts sent\s+(\d+)\s+Pckts recv", text)
+    if not m:
+        return None, None
+    return int(m.group(1)), int(m.group(2))
+
+
+def get_conntrack_state(pair_cfg=None):
     import time
 
+    pair_cfg = pair_cfg or {}
+    cts_cfg = pair_cfg.get("conntrack_sync") or {}
+    configured = bool(cts_cfg.get("enabled", False))
+    active = unit_active("conntrackd.service")
+    if not active:
+        reason = (
+            "conntrackd.service is not active"
+            if configured
+            else "conntrackd is not enabled or stopped"
+        )
+        return unavailable(
+            reason,
+            configured=configured,
+            active=False,
+            external_cache_entries=None,
+            internal_cache_entries=None,
+            packets_sent=None,
+            packets_recv=None,
+            last_sync_age_seconds=None,
+        )
+
+    rc_c, out_c, err_c = run_cmd(["conntrackd", "-s", "cache"])
+    if rc_c != 0:
+        return unavailable(
+            f"conntrackd -s cache failed: {(err_c or out_c).strip() or f'exit {rc_c}'}",
+            configured=configured,
+            active=True,
+            external_cache_entries=None,
+            internal_cache_entries=None,
+            packets_sent=None,
+            packets_recv=None,
+            last_sync_age_seconds=None,
+        )
+    int_entries, ext_entries = parse_conntrackd_cache_stats(out_c)
+
+    rc_n, out_n, _ = run_cmd(["conntrackd", "-s", "network"])
+    pkts_sent, pkts_recv = parse_conntrackd_network_stats(out_n) if rc_n == 0 else (None, None)
+
+    now = int(time.time())
+    last_sync_age = None
+    sync_ts_raw = read_text(HA_CONNTRACK_LAST_SYNC_FILE)
+    if sync_ts_raw and sync_ts_raw.isdigit():
+        last_sync_age = max(0, now - int(sync_ts_raw))
+    elif os.path.exists("/run/conntrackd/conntrackd.ctl"):
+        try:
+            last_sync_age = max(0, now - int(os.stat("/run/conntrackd/conntrackd.ctl").st_mtime))
+        except OSError:
+            last_sync_age = None
+
+    return {
+        "available": True,
+        "reason": None,
+        "configured": configured,
+        "active": True,
+        "external_cache_entries": ext_entries,
+        "internal_cache_entries": int_entries,
+        "packets_sent": pkts_sent,
+        "packets_recv": pkts_recv,
+        "last_sync_age_seconds": last_sync_age,
+    }
+
+
+def get_running_generation():
+    try:
+        if os.path.exists("/run/current-system"):
+            return os.path.realpath("/run/current-system")
+    except OSError:
+        pass
+    return None
+
+
+def get_ha_data():
+    import socket
+    import time
+
+    pair_cfg = read_pair_config()
     role = read_text(HA_ROLE_FILE)
     if role == "":
         # GOTCHA: the notify scripts truncate then write; retry past that.
         time.sleep(0.2)
         role = read_text(HA_ROLE_FILE)
     kea_ha = get_kea_ha_state()
+    conntrack = get_conntrack_state(pair_cfg)
+    dns_full = get_dns_data()
+    dns = {k: v for k, v in dns_full.items() if k != "schema_version"}
     if role is None:
         vrrp = unavailable(f"{HA_ROLE_FILE} not found (router-ha not enabled)")
     elif role == "":
@@ -602,20 +724,259 @@ def get_ha_data():
         except OSError:
             since = None
         penalty = read_text(HA_PENALTY_FILE)
+        wan_pinned = penalty == "1"
+        configured_prio = pair_cfg.get("priority")
+        effective_prio = 1 if wan_pinned else configured_prio
         vrrp = {
             "available": True,
             "reason": None,
             "role": role,
             "role_since": since,
+            "priority": effective_prio,
+            "configured_priority": configured_prio,
             "keepalived_active": unit_active("keepalived.service"),
             # router-ha wan.healthCheck: "1" means this node yielded and its
             # VRRP priority is pinned to 1.
-            "wan_health_pinned": penalty == "1",
+            "wan_health_pinned": wan_pinned,
         }
-    return {"schema_version": SCHEMA_VERSION, "vrrp": vrrp, "kea_ha": kea_ha}
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "node": pair_cfg.get("node_name") or socket.gethostname(),
+        "generation": get_running_generation(),
+        "vrrp": vrrp,
+        "conntrack": conntrack,
+        "kea_ha": kea_ha,
+        "dns": dns,
+    }
+
+
+def fetch_peer_ha(peer_url=None, peer_file=None, timeout=3.0):
+    """Fetch the peer node's `routerctl ha --json` snapshot."""
+    import urllib.request
+
+    if peer_file:
+        raw = read_text(peer_file)
+        if not raw:
+            return False, unavailable(f"peer file {peer_file} unreadable or empty")
+        try:
+            return True, json.loads(raw)
+        except ValueError as e:
+            return False, unavailable(f"peer file {peer_file} invalid JSON: {e}")
+
+    if not peer_url:
+        pair_cfg = read_pair_config()
+        peer_addr = pair_cfg.get("peer_address")
+        if not peer_addr:
+            peer_addr = (pair_cfg.get("conntrack_sync") or {}).get("peer_address")
+        port = pair_cfg.get("pair_status_port", 9198)
+        if not peer_addr:
+            return False, unavailable("no peer_address configured in /etc/router-ha/pair.json")
+        host_part = f"[{peer_addr}]" if ":" in peer_addr else peer_addr
+        peer_url = f"http://{host_part}:{port}/v1/ha"
+
+    try:
+        with urllib.request.urlopen(peer_url, timeout=timeout) as r:
+            body = json.load(r)
+        if not isinstance(body, dict):
+            return False, unavailable("peer returned non-object JSON")
+        return True, body
+    except Exception as e:
+        return False, unavailable(f"peer request failed: {type(e).__name__}: {e}")
+
+
+def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAULT_CONNTRACK_MAX_AGE):
+    """Evaluate maintenance handover readiness across a router HA pair.
+
+    INVARIANT: Read-only readiness check; never feeds VRRP election.
+    """
+    checks = []
+
+    def fail(code, node, message):
+        checks.append({"code": code, "node": node, "message": message})
+
+    if not peer_reachable:
+        fail("peer_unreachable", "peer", peer.get("reason") or "peer status unreachable")
+
+    local_vrrp = local.get("vrrp") or {}
+    peer_vrrp = (peer.get("vrrp") or {}) if peer_reachable else {}
+
+    if not local_vrrp.get("available"):
+        fail("vrrp_unavailable", "local", local_vrrp.get("reason") or "local VRRP unavailable")
+    if peer_reachable and not peer_vrrp.get("available"):
+        fail("vrrp_unavailable", "peer", peer_vrrp.get("reason") or "peer VRRP unavailable")
+
+    if local_vrrp.get("available"):
+        if not local_vrrp.get("keepalived_active"):
+            fail("vrrp_inactive", "local", "keepalived.service is not active on local node")
+        if local_vrrp.get("role") == "fault":
+            fail("vrrp_fault", "local", "local node VRRP role is fault")
+        if local_vrrp.get("wan_health_pinned"):
+            fail("wan_health_pinned", "local", "local node WAN health check pinned VRRP priority to 1")
+
+    if peer_reachable and peer_vrrp.get("available"):
+        if not peer_vrrp.get("keepalived_active"):
+            fail("vrrp_inactive", "peer", "keepalived.service is not active on peer node")
+        if peer_vrrp.get("role") == "fault":
+            fail("vrrp_fault", "peer", "peer node VRRP role is fault")
+        if peer_vrrp.get("wan_health_pinned"):
+            fail("wan_health_pinned", "peer", "peer node WAN health check pinned VRRP priority to 1")
+
+    if local_vrrp.get("available") and peer_reachable and peer_vrrp.get("available"):
+        roles = [local_vrrp.get("role"), peer_vrrp.get("role")]
+        if roles.count("master") > 1:
+            fail("vrrp_split_brain", "pair", "both nodes report VRRP role master")
+        elif roles.count("master") == 0:
+            fail("vrrp_no_master", "pair", f"no node reports VRRP role master (roles={roles})")
+
+    # Conntrackd sync readiness
+    local_ct = local.get("conntrack") or {}
+    peer_ct = (peer.get("conntrack") or {}) if peer_reachable else {}
+    ct_expected = any([
+        local_ct.get("configured"),
+        local_ct.get("active"),
+        peer_reachable and (peer_ct.get("configured") or peer_ct.get("active")),
+    ])
+    if ct_expected:
+        if not local_ct.get("available") or not local_ct.get("active"):
+            fail("conntrack_stale", "local", local_ct.get("reason") or "local conntrackd is not active")
+        if peer_reachable:
+            if not peer_ct.get("available") or not peer_ct.get("active"):
+                fail("conntrack_stale", "peer", peer_ct.get("reason") or "peer conntrackd is not active")
+            elif local_ct.get("available") and peer_ct.get("available"):
+                # Check sync freshness on the BACKUP node (the takeover target).
+                if local_vrrp.get("role") == "backup":
+                    backup_label, backup_ct, master_ct = "local", local_ct, peer_ct
+                elif peer_vrrp.get("role") == "backup":
+                    backup_label, backup_ct, master_ct = "peer", peer_ct, local_ct
+                else:
+                    backup_label, backup_ct, master_ct = None, None, None
+                if backup_ct is not None:
+                    age = backup_ct.get("last_sync_age_seconds")
+                    if age is not None and age > conntrack_max_age:
+                        fail(
+                            "conntrack_stale",
+                            backup_label,
+                            f"conntrackd last sync age {age}s exceeds {conntrack_max_age}s",
+                        )
+                    elif all([
+                        (master_ct.get("internal_cache_entries") or 0) > 0,
+                        (backup_ct.get("external_cache_entries") or 0) == 0,
+                        (backup_ct.get("packets_recv") or 0) == 0,
+                    ]):
+                        fail(
+                            "conntrack_stale",
+                            backup_label,
+                            "backup conntrackd external cache is empty while master has active entries",
+                        )
+
+    # Kea HA readiness
+    local_kea = local.get("kea_ha") or {}
+    peer_kea = (peer.get("kea_ha") or {}) if peer_reachable else {}
+    kea_expected = bool(local_kea.get("available") or (peer_reachable and peer_kea.get("available")))
+    if kea_expected:
+        for label, kea in (("local", local_kea), ("peer", peer_kea)):
+            if label == "peer" and not peer_reachable:
+                continue
+            if not kea.get("available"):
+                fail("kea_partner_down", label, kea.get("reason") or f"{label} Kea HA unavailable")
+            else:
+                state = kea.get("state")
+                if state not in KEA_HEALTHY_STATES:
+                    fail("kea_partner_down", label, f"{label} Kea HA state is {state}")
+                unsent = kea.get("unsent_update_count") or 0
+                if unsent > 0:
+                    fail("kea_partner_down", label, f"{label} Kea HA has {unsent} unsent updates")
+
+    # Technitium DNS zone serial readiness
+    local_dns = local.get("dns") or {}
+    peer_dns = (peer.get("dns") or {}) if peer_reachable else {}
+    dns_expected = bool(local_dns.get("available") or (peer_reachable and peer_dns.get("available")))
+    if dns_expected:
+        if not local_dns.get("available"):
+            fail("dns_lag", "local", local_dns.get("reason") or "local Technitium DNS unavailable")
+        if peer_reachable and not peer_dns.get("available"):
+            fail("dns_lag", "peer", peer_dns.get("reason") or "peer Technitium DNS unavailable")
+
+        for label, dns in (("local", local_dns), ("peer", peer_dns)):
+            if label == "peer" and not peer_reachable:
+                continue
+            if not dns.get("available"):
+                continue
+            for z in dns.get("zones") or []:
+                bad = [f for f in ("sync_failed", "notify_failed", "expired") if z.get(f)]
+                if bad:
+                    fail("dns_lag", label, f"zone {z.get('name')} flags: {','.join(bad)}")
+
+        if local_dns.get("available") and peer_reachable and peer_dns.get("available"):
+            local_zones = {z.get("name"): z for z in (local_dns.get("zones") or []) if z.get("name")}
+            peer_zones = {z.get("name"): z for z in (peer_dns.get("zones") or []) if z.get("name")}
+            for zname in sorted(set(local_zones) | set(peer_zones)):
+                lz = local_zones.get(zname)
+                pz = peer_zones.get(zname)
+                if lz is None or pz is None:
+                    fail("dns_lag", "pair", f"zone {zname} missing on {'local' if lz is None else 'peer'}")
+                    continue
+                ls = lz.get("soa_serial")
+                ps = pz.get("soa_serial")
+                if ls is None or ps is None or ls != ps:
+                    fail("dns_lag", "pair", f"zone {zname} SOA serial mismatch (local={ls}, peer={ps})")
+
+    reasons = list(dict.fromkeys(c["code"] for c in checks))
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "ready": len(reasons) == 0,
+        "reasons": reasons,
+        "checks": checks,
+        "peer_reachable": peer_reachable,
+        "local": local,
+        "peer": peer,
+    }
+
+
+def get_ha_pair_data(peer_url=None, peer_file=None, conntrack_max_age=DEFAULT_CONNTRACK_MAX_AGE):
+    local = get_ha_data()
+    peer_reachable, peer = fetch_peer_ha(peer_url=peer_url, peer_file=peer_file)
+    return evaluate_pair_readiness(
+        local,
+        peer,
+        peer_reachable,
+        conntrack_max_age=conntrack_max_age,
+    )
 
 
 def cmd_ha(args):
+    if getattr(args, "pair", False):
+        data = get_ha_pair_data(
+            peer_url=getattr(args, "peer_url", None),
+            peer_file=getattr(args, "peer_file", None),
+            conntrack_max_age=getattr(args, "conntrack_max_age", DEFAULT_CONNTRACK_MAX_AGE),
+        )
+        if args.json:
+            print(json.dumps(data, indent=2))
+            return 0
+        print(f"{YELLOW}--- HA Pair Readiness ---{NC}")
+        status_str = f"{GREEN}READY{NC}" if data["ready"] else f"{RED}NOT READY{NC}"
+        print(f"  Readiness:   {status_str}")
+        print(f"  Peer link:   {'reachable' if data['peer_reachable'] else RED + 'unreachable' + NC}")
+        if data["checks"]:
+            print("  Reasons:")
+            for c in data["checks"]:
+                print(f"    - [{c['code']}] ({c['node']}) {c['message']}")
+        for label in ("local", "peer"):
+            node_data = data[label]
+            if label == "peer" and not data["peer_reachable"]:
+                print(f"  {label}:       unavailable ({node_data.get('reason')})")
+                continue
+            v = node_data.get("vrrp") or {}
+            ct = node_data.get("conntrack") or {}
+            k = node_data.get("kea_ha") or {}
+            role = v.get("role", "?") if v.get("available") else "unavailable"
+            prio = v.get("priority")
+            ct_str = f"ext={ct.get('external_cache_entries')} age={ct.get('last_sync_age_seconds')}s" if ct.get("available") else "off/unavail"
+            kea_str = k.get("state") if k.get("available") else "off/unavail"
+            print(f"  {label:<12} {node_data.get('node', '?')} role={role} prio={prio} conntrack=({ct_str}) kea={kea_str}")
+        return 0
+
     data = get_ha_data()
     if args.json:
         print(json.dumps(data, indent=2))
@@ -625,10 +986,16 @@ def cmd_ha(args):
     if v["available"]:
         color = GREEN if v["role"] == "master" else (RED if v["role"] == "fault" else BLUE)
         pinned = f" {RED}(WAN health: priority pinned){NC}" if v["wan_health_pinned"] else ""
-        print(f"  VRRP role:   {color}{v['role']}{NC}{pinned}")
+        prio_str = f" prio={v['priority']}" if v.get("priority") is not None else ""
+        print(f"  VRRP role:   {color}{v['role']}{NC}{prio_str}{pinned}")
         print(f"  keepalived:  {'active' if v['keepalived_active'] else RED + 'inactive' + NC}")
     else:
         print(f"  VRRP:        unavailable: {v['reason']}")
+    ct = data["conntrack"]
+    if ct["available"]:
+        print(f"  conntrackd:  active ext={ct['external_cache_entries']} int={ct['internal_cache_entries']} age={ct['last_sync_age_seconds']}s")
+    elif ct.get("configured"):
+        print(f"  conntrackd:  {RED}unavailable: {ct['reason']}{NC}")
     k = data["kea_ha"]
     if k["available"]:
         print(f"  Kea HA:      {BOLD}{k['state']}{NC} scopes={','.join(k['scopes']) or '-'} unsent={k['unsent_update_count']}")
@@ -905,10 +1272,31 @@ def build_parser():
         help="Kernel sysctls and connection tracking metrics",
     )
 
-    subparsers.add_parser(
+    ha_parser = subparsers.add_parser(
         "ha",
         parents=[common_parser],
-        help="VRRP role, WAN health pin and Kea HA state",
+        help="VRRP role, WAN health pin, Kea HA state, and pair readiness",
+    )
+    ha_parser.add_argument(
+        "--pair",
+        action="store_true",
+        help="Query local and peer router nodes and evaluate maintenance readiness",
+    )
+    ha_parser.add_argument(
+        "--peer-url",
+        default=None,
+        help="Override peer status HTTP URL (default: from /etc/router-ha/pair.json)",
+    )
+    ha_parser.add_argument(
+        "--peer-file",
+        default=None,
+        help="Read peer `routerctl ha --json` snapshot from a local file",
+    )
+    ha_parser.add_argument(
+        "--conntrack-max-age",
+        type=int,
+        default=DEFAULT_CONNTRACK_MAX_AGE,
+        help="Maximum acceptable conntrackd sync age in seconds before conntrack_stale",
     )
     subparsers.add_parser(
         "leases",

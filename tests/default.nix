@@ -173,6 +173,10 @@ let
     inherit self lib eval pkgs;
   };
 
+  routerHaPairReadinessChecks = import ./router-ha-pair-readiness.nix {
+    inherit self lib eval pkgs;
+  };
+
   routerOptimizationsChecks = import ./router-optimizations.nix {
     inherit self lib eval;
   };
@@ -225,6 +229,10 @@ let
     inherit self lib pkgs;
   };
 
+  vmHaPairReadinessCheck = import ./vm/router-ha-pair-readiness.nix {
+    inherit self lib pkgs;
+  };
+
   vmTechnitiumZoneHaCheck = import ./vm/router-technitium-zone-ha.nix {
     inherit self lib pkgs;
   };
@@ -252,6 +260,7 @@ in
   vm-router-ha-wan-failover = vmHaWanFailoverCheck;
   vm-router-ha-pair = vmHaPairCheck;
   vm-router-ha-conntrack-sync = vmHaConntrackSyncCheck;
+  vm-router-ha-pair-readiness = vmHaPairReadinessCheck;
   vm-router-apply = vmRouterApplyCheck;
   vm-router-hw-sensors = vmHwSensorsCheck;
   vm-router-security-hardened = vmSecurityHardenedCheck;
@@ -424,6 +433,7 @@ in
 // routerMulticastChecks
 // routerIpsecChecks
 // routerHaLabChecks
+// routerHaPairReadinessChecks
 // routerNdppdChecks
 // routerOptimizationsChecks
 // routerAssertionsChecks

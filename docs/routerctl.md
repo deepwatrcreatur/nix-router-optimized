@@ -11,7 +11,7 @@ Every subcommand takes `--json`.
 | `routerctl interfaces` | Addresses, operstate and NIC offload profiles |
 | `routerctl diagnostics` | Kernel sysctls and conntrack usage |
 | `routerctl firewall summary\|explain\|trace` | nftables counters, zone policy for a flow, live nftrace |
-| `routerctl ha` | VRRP role, WAN health pin, Kea HA state |
+| `routerctl ha` | VRRP role, priority, WAN health pin, conntrackd sync, Kea HA state (`--pair` for pair readiness) |
 | `routerctl leases` | Current Kea DHCPv4 leases |
 | `routerctl dns` | Technitium zones: type, serial and sync state |
 | `routerctl routes` | Kernel main-table routes and the FRR RIB |
@@ -35,13 +35,28 @@ No output contains the Technitium API token or keepalived's configuration
 ```json
 {
   "schema_version": 1,
+  "node": "router1",
+  "generation": "/nix/store/...-nixos-system-router1-...",
   "vrrp": {
     "available": true,
     "reason": null,
     "role": "master",
     "role_since": 1795200000,
+    "priority": 100,
+    "configured_priority": 100,
     "keepalived_active": true,
     "wan_health_pinned": false
+  },
+  "conntrack": {
+    "available": true,
+    "reason": null,
+    "configured": true,
+    "active": true,
+    "external_cache_entries": 3168,
+    "internal_cache_entries": 93,
+    "packets_sent": 280,
+    "packets_recv": 5624,
+    "last_sync_age_seconds": 12
   },
   "kea_ha": {
     "available": true,
@@ -49,6 +64,11 @@ No output contains the Technitium API token or keepalived's configuration
     "state": "load-balancing",
     "scopes": ["router1"],
     "unsent_update_count": 0
+  },
+  "dns": {
+    "available": true,
+    "reason": null,
+    "zones": []
   }
 }
 ```
@@ -62,6 +82,44 @@ No output contains the Technitium API token or keepalived's configuration
   [router-ha-pair-guide.md](./router-ha-pair-guide.md#wan-health-tracking-wanhealthcheck).
 - `kea_ha` comes from Kea's `ha-heartbeat` and is unavailable when
   `router-kea.dhcp4.ha` is off.
+- `conntrack` reports `conntrackd -s cache` / `-s network` counts and the age
+  since the last resync (`/run/router-ha/conntrack-last-sync`).
+
+### `routerctl ha --pair --json`
+
+Queries both the local node and its VRRP peer (over the peer-restricted
+read-only `router-ha-pair-status.service` endpoint configured in
+`/etc/router-ha/pair.json`, or `--peer-url` / `--peer-file`) and evaluates
+maintenance handover readiness:
+
+```json
+{
+  "schema_version": 1,
+  "ready": true,
+  "reasons": [],
+  "checks": [],
+  "peer_reachable": true,
+  "local": { "...": "same shape as routerctl ha --json" },
+  "peer": { "...": "same shape as routerctl ha --json" }
+}
+```
+
+- **Invariant:** Maintenance readiness is strictly read-only and **never feeds
+  keepalived VRRP election**. A failed check blocks planned handover / rolling
+  upgrades without causing an unscheduled failover.
+- Reason codes emitted in `reasons` (with per-node details in `checks`):
+  - `peer_unreachable` — peer status endpoint did not respond with valid JSON.
+  - `vrrp_unavailable`, `vrrp_inactive`, `vrrp_fault`, `vrrp_split_brain`,
+    `vrrp_no_master` — VRRP role/keepalived health failure on either node.
+  - `wan_health_pinned` — either node has its VRRP priority pinned to 1.
+  - `conntrack_stale` — `conntrackd` is stopped/unavailable on either node,
+    exceeds `--conntrack-max-age` (default 300 s), or the BACKUP external
+    cache is empty while MASTER has active flows.
+  - `kea_partner_down` — Kea HA is unavailable on either node, not in
+    `load-balancing`/`hot-standby`, or has unsent lease updates.
+  - `dns_lag` — Technitium is unavailable on one node, any zone has
+    `sync_failed`/`notify_failed`/`expired`, or SOA serials diverge between
+    MASTER and BACKUP.
 
 ### `routerctl leases --json`
 
