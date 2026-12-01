@@ -148,6 +148,35 @@ boot.kernel.sysctl = mkIf needsForwarding {
 };
 ```
 
+## Generated Shell Scripts
+
+Build scripts with `writeCheckedShellScript` from
+[`modules/lib/shell.nix`](../modules/lib/shell.nix), not
+`pkgs.writeShellScript`. It produces the same single executable file but
+fails the build on any `shellcheck` finding:
+
+```nix
+let
+  inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
+in
+writeCheckedShellScript "router-foo-sync" ''
+  set -euo pipefail
+  ...
+''
+```
+
+- It adds no shell options. Put the `set` line you want in the script.
+- If a finding is an artifact of Nix templating (a loop over one generated
+  item, helpers that a script does not call), use
+  `writeCheckedShellScriptExcluding [ "SC2043" ]` and say why in a comment.
+- `pkgs.writeShellApplication` builds a directory and prepends
+  `set -o errexit -o nounset -o pipefail`. Use it only for a new command
+  with `runtimeInputs`, never as a drop-in replacement.
+- Bodies of systemd `script =` options are not checked yet. Turning on
+  `enableStrictShellChecks` for a unit also adds those three options, so it
+  changes behaviour: do it one unit at a time, with that unit's VM test
+  (bead `router-zh9`).
+
 ## Flake Registration
 
 Register every new module in `flake.nix`:

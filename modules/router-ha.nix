@@ -4,6 +4,9 @@ with lib;
 
 let
   cfg = config.services.router-ha;
+  # WHY: these scripts run as root in every VRRP transition; shellcheck them
+  # at build time (modules/lib/shell.nix).
+  inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
   runtimeDir = "/run/router-ha";
   masterPendingFile = "${runtimeDir}/master-pending";
   roleStateFile = "${runtimeDir}/role";
@@ -28,14 +31,14 @@ let
   bgpAsn = if bgpSingleActiveOwner then config.services.router-bgp.asn else 0;
   bgpNeighborIps = if bgpSingleActiveOwner then attrNames (config.services.router-bgp.neighbors or { }) else [ ];
 
-  bgpPromoteScript = pkgs.writeShellScript "keepalived-bgp-promote" ''
+  bgpPromoteScript = writeCheckedShellScript "keepalived-bgp-promote" ''
     echo "BGP: Promoting — activating neighbors..."
     ${concatMapStringsSep "\n" (ip: ''
       ${pkgs.frr}/bin/vtysh -c "configure terminal" -c "router bgp ${toString bgpAsn}" -c "no neighbor ${ip} shutdown"
     '') bgpNeighborIps}
   '';
 
-  bgpDemoteScript = pkgs.writeShellScript "keepalived-bgp-demote" ''
+  bgpDemoteScript = writeCheckedShellScript "keepalived-bgp-demote" ''
     echo "BGP: Demoting — shutting down neighbors..."
     ${concatMapStringsSep "\n" (ip: ''
       ${pkgs.frr}/bin/vtysh -c "configure terminal" -c "router bgp ${toString bgpAsn}" -c "neighbor ${ip} shutdown"
@@ -44,7 +47,7 @@ let
 
   writeRoleState =
     role:
-    pkgs.writeShellScript "router-ha-mark-${role}" ''
+    writeCheckedShellScript "router-ha-mark-${role}" ''
       set -euo pipefail
       ${pkgs.coreutils}/bin/install -d -m 0755 ${escapeShellArg runtimeDir}
       ${pkgs.coreutils}/bin/printf '%s\n' ${escapeShellArg role} > ${escapeShellArg roleStateFile}
@@ -55,7 +58,7 @@ let
   backupRoleScript = writeRoleState "backup";
   faultRoleScript = writeRoleState "fault";
 
-  startSingleActiveUnits = pkgs.writeShellScript "router-ha-start-single-active-units" ''
+  startSingleActiveUnits = writeCheckedShellScript "router-ha-start-single-active-units" ''
     set -euo pipefail
     rc=0
     ${concatMapStringsSep "\n" (unit: ''
@@ -66,7 +69,7 @@ let
     exit "$rc"
   '';
 
-  stopSingleActiveUnits = pkgs.writeShellScript "router-ha-stop-single-active-units" ''
+  stopSingleActiveUnits = writeCheckedShellScript "router-ha-stop-single-active-units" ''
     set -euo pipefail
     rc=0
     ${concatMapStringsSep "\n" (unit: ''
@@ -138,7 +141,7 @@ let
     args:
     "${pkgs.coreutils}/bin/timeout 10 ${cts.package}/bin/conntrackd -C ${conntrackdConf} ${args} || echo \"router-ha: conntrackd ${args} failed\" >&2";
 
-  notifyMasterScript = pkgs.writeShellScript "keepalived-master" ''
+  notifyMasterScript = writeCheckedShellScript "keepalived-master" ''
     ${masterRoleScript}
     # INVARIANT: present only while a promotion runs; the FIFO reader
     # finishes an interrupted one (see notifyFifoReader).
@@ -179,7 +182,7 @@ let
     ${pkgs.coreutils}/bin/rm -f ${escapeShellArg masterPendingFile}
   '';
 
-  demoteActiveOwnership = role: roleScript: pkgs.writeShellScript "router-ha-demote-${role}" ''
+  demoteActiveOwnership = role: roleScript: writeCheckedShellScript "router-ha-demote-${role}" ''
     ${roleScript}
     ${pkgs.coreutils}/bin/rm -f ${escapeShellArg masterPendingFile}
     ${optionalString (cts.enable && cfg.wan.enable) ''
@@ -246,7 +249,7 @@ let
   # keepalived sent them. Separate notify_* scripts run concurrently, so a
   # MASTER quickly followed by FAULT could raise the WAN after the FAULT
   # script took it down (docs/router-ha-prior-art.md#adopted-from-this-review).
-  notifyFifoReader = pkgs.writeShellScript "router-ha-notify-fifo" ''
+  notifyFifoReader = writeCheckedShellScript "router-ha-notify-fifo" ''
     fifo="''${!#}"
     while :; do
       # GOTCHA: a reload kills the reader, possibly mid-promotion, and
@@ -302,7 +305,7 @@ let
   # preempt straight back. A node that is already pinned never yields again:
   # if the peer is also pinned (the ISP itself is down) or absent, the LAN
   # VIP stays up somewhere instead of both nodes sitting in FAULT.
-  wanHealthScript = pkgs.writeShellScript "router-ha-wan-health" ''
+  wanHealthScript = writeCheckedShellScript "router-ha-wan-health" ''
     set -u
     PATH=${makeBinPath [ pkgs.coreutils pkgs.gawk pkgs.iproute2 pkgs.iputils pkgs.util-linux ]}
     wan=${escapeShellArg cfg.wan.interface}
@@ -465,7 +468,7 @@ let
   # WHY: docs/router-ha-pair-guide.md#peer-wait. Holds keepalived until the peer is
   # audible, so the master-down timer cannot bypass preempt_delay while the
   # LAN port is not forwarding yet. Never fails: a silent peer may be dead.
-  peerWaitScript = pkgs.writeShellScript "router-ha-peer-wait" ''
+  peerWaitScript = writeCheckedShellScript "router-ha-peer-wait" ''
     set -u
     deadline=$(( $(${pkgs.coreutils}/bin/date +%s) + ${toString cfg.peerWaitSec} ))
     # VRRP's VRID is the second byte after the IP header. keepalived sends
@@ -580,7 +583,7 @@ let
   # once when RA restarts (sd-radv), so clients switch within seconds.
   raOwnerScript =
     enable:
-    pkgs.writeShellScript "router-ha-ra-${if enable then "start" else "stop"}" ''
+    writeCheckedShellScript "router-ha-ra-${if enable then "start" else "stop"}" ''
       # Stop is best effort: demotion must finish even if networkd is gone.
       set -u${optionalString enable "e"}
       ${optionalString (vll != null && !enable) (vllScript false)}
@@ -1295,7 +1298,7 @@ in
         # renders extraConfig after the instances, and keepalived ignores a
         # track_file referenced before it is declared.
         router_ha_wan_pin = {
-          script = "${pkgs.writeShellScript "router-ha-wan-pin" ''
+          script = "${writeCheckedShellScript "router-ha-wan-pin" ''
             [ "$(${pkgs.coreutils}/bin/cat ${escapeShellArg wanPenaltyFile} 2>/dev/null)" != 1 ]
           ''}";
           interval = 1;

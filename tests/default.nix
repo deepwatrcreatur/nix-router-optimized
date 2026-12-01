@@ -181,6 +181,10 @@ let
     inherit self lib eval;
   };
 
+  shellLibChecks = import ./shell-lib.nix {
+    inherit lib pkgs;
+  };
+
   routerSlicesChecks = import ./router-slices.nix {
     inherit self lib eval;
   };
@@ -432,6 +436,7 @@ in
 // routerNdppdChecks
 // routerOptimizationsChecks
 // routerAssertionsChecks
+// shellLibChecks
 // routerSlicesChecks
 // lib.mapAttrs' (
   name: module:

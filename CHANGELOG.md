@@ -8,6 +8,13 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ## Unreleased
 
+### Internal
+
+- New `modules/lib/shell.nix`: `writeCheckedShellScript` builds the same file
+  as `pkgs.writeShellScript` but fails the build on any `shellcheck` finding.
+  `router-ha` uses it for all its scripts. Other modules follow
+  (bead `router-zh9`). New check: `shell-lib-checked-script`.
+
 ### Fixed
 
 - `services.router-technitium.rfc2136`: the default update security policy
