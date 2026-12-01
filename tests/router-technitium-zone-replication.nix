@@ -451,4 +451,82 @@ in
             ];
           })
       ]);
+
+  # Builds every technitium-* unit and its scripts (shellcheck runs at build
+  # time; eval checks never build them): one standalone node with each sync
+  # feature on, one VRRP member holding its zones under zoneReplication.ha.
+  router-technitium-scripts-build = eval.mkNixosUnitsBuildCheck "router-technitium-scripts" [ "technitium" ]
+    (base ++ [
+      {
+        services.router-technitium = {
+          listenEndPoints = [ "127.0.0.1:53" "10.10.10.1:53" ];
+          ntpServers = [ "10.10.10.1" ];
+          scopes.LAN = {
+            startingAddress = "10.10.10.100";
+            endingAddress = "10.10.10.199";
+            subnetMask = "255.255.255.0";
+          };
+          dhcpReservations.printer = {
+            macAddress = "BC:24:11:A4:01:6F";
+            ipAddress = "10.10.10.50";
+            hostName = "printer";
+          };
+          encryptedDns = {
+            enable = true;
+            enableDnsOverHttps = true;
+            dnsTlsCertificatePath = "/run/agenix/dns-encrypted.pfx";
+            dnsTlsCertificatePasswordFile = "/run/agenix/dns-encrypted-password";
+            webServiceTlsCertificatePath = "/run/agenix/dns-web.pfx";
+            webServiceTlsCertificatePasswordFile = "/run/agenix/dns-web-password";
+          };
+          rfc2136 = {
+            enable = true;
+            tsigKeyFile = "/run/secrets/kea-ddns";
+            zones = [
+              { name = "home.example"; }
+              { name = "10.in-addr.arpa"; }
+            ];
+          };
+          zoneReplication = {
+            tsigKeyFile = "/run/secrets/zone-transfer";
+            primary = {
+              zones = [ { name = "home.example"; } ];
+              secondaries = [ "10.10.10.4" ];
+            };
+          };
+        };
+      }
+    ]);
+
+  router-technitium-zone-ha-scripts-build = eval.mkNixosUnitsBuildCheck "router-technitium-zone-ha-scripts" [ "technitium" ]
+    (base ++ [
+      self.nixosModules.router-ha
+      {
+        services.router-ha = {
+          enable = true;
+          role = "backup";
+          virtualIp = "10.10.10.1/16";
+          vrrpInterface = "lan0";
+          vrrpPasswordFile = "/run/keys/vrrp-password";
+        };
+        services.router-technitium = {
+          rfc2136 = {
+            enable = true;
+            tsigKeyFile = "/run/secrets/kea-ddns";
+            zones = [ { name = "home.example"; } ];
+          };
+          zoneReplication = {
+            tsigKeyFile = "/run/secrets/zone-transfer";
+            secondary = {
+              zones = [ { name = "home.example"; } ];
+              primaryAddresses = [ "10.10.10.1" ];
+            };
+            ha = {
+              enable = true;
+              peers = [ "10.10.10.2" ];
+            };
+          };
+        };
+      }
+    ]);
 }

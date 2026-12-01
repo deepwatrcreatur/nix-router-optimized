@@ -18,6 +18,9 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
   user's configuration cannot fail where the tests pass. New checks:
   `shell-lib-checked-script`, and `router-ha-scripts-build`, which builds
   every router-ha script (eval checks never build them).
+- `router-technitium` uses `writeCheckedShellScript` for its ten script
+  builders. New checks `router-technitium-scripts-build` and
+  `router-technitium-zone-ha-scripts-build` build all of them.
 
 ### Fixed
 
