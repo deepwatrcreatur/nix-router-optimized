@@ -166,9 +166,12 @@ writeCheckedShellScript "router-foo-sync" ''
 ```
 
 - It adds no shell options. Put the `set` line you want in the script.
-- If a finding is an artifact of Nix templating (a loop over one generated
-  item, helpers that a script does not call), use
-  `writeCheckedShellScriptExcluding [ "SC2043" ]` and say why in a comment.
+- Findings that depend on the configuration rather than the code (a loop
+  over one generated item, `if true`, unused helpers or variables) are
+  skipped everywhere, so a user's configuration cannot fail the build where
+  the tests pass (`templatingExclusions` in the helper).
+- For any other finding you cannot fix, use
+  `writeCheckedShellScriptExcluding [ "SC2016" ]` and say why in a comment.
 - `pkgs.writeShellApplication` builds a directory and prepends
   `set -o errexit -o nounset -o pipefail`. Use it only for a new command
   with `runtimeInputs`, never as a drop-in replacement.

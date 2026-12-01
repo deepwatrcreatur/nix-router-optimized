@@ -13,6 +13,15 @@ let
   '';
   failure = pkgs.testers.testBuildFailure (shellLib.writeCheckedShellScript "shell-lib-bad" badText);
   excluded = shellLib.writeCheckedShellScriptExcluding [ "SC2086" ] "shell-lib-excluded" badText;
+  # A loop over one generated item and an unused variable: templating
+  # artifacts that must not fail a build.
+  templated = shellLib.writeCheckedShellScript "shell-lib-templated" ''
+    unused=1
+    for zone in home.example; do
+      echo "$zone"
+    done
+    if true && [ -n "$HOME" ]; then echo ok; fi
+  '';
   good = shellLib.writeCheckedShellScript "shell-lib-good" ''
     set -euo pipefail
     echo "$*"
@@ -25,6 +34,7 @@ in
     test "$(head -1 ${good})" = "#!${pkgs.runtimeShell}"
     test "$(${good} a b)" = "a b"
     test -x ${excluded}
+    test -x ${templated}
     touch $out
   '';
 }
