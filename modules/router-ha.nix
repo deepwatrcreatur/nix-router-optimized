@@ -1427,7 +1427,8 @@ in
 
       # INVARIANT: a keepalived (re)start clears handover and WAN pins, so a
       # restart is always a fresh start and a manual way to lift any hold early.
-      systemd.services.keepalived.serviceConfig.ExecStartPre = mkAfter (
+      # Ordered between nixpkgs's keepalived-pre-start (1000) and peerWaitScript (mkAfter 1500).
+      systemd.services.keepalived.serviceConfig.ExecStartPre = mkOrder 1200 (
         [ "+${pkgs.coreutils}/bin/rm -f ${handoverUntilFile} ${handoverYieldFile}" ]
         ++ optionals wanHealthEnabled [
           "+${pkgs.coreutils}/bin/rm -f ${wanPenaltyFile} ${wanFailCountFile}"
