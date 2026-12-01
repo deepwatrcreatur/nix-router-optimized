@@ -206,6 +206,39 @@ in
         ]
       );
 
+  # Builds keepalived's config (every notify and transition script) and the
+  # router-ha units with most features on, so their shellcheck runs in CI.
+  router-ha-scripts-build = eval.mkNixosUnitsBuildCheck "router-ha-scripts" [
+    "keepalived"
+    "router-ha"
+    "conntrackd"
+    "inadyn"
+    "miniupnpd"
+  ] (pair {
+    ha = {
+      unicastPeers = [ "10.10.10.3" ];
+      routerAdvertisements.mode = "vrrp-owner";
+      wan = {
+        enable = true;
+        interface = "wan0";
+        clonedMac = "02:00:00:00:00:01";
+        healthCheck.enable = true;
+      };
+      conntrackSync = {
+        enable = true;
+        interface = "lan0";
+        localAddress = "10.10.10.2";
+        peerAddress = "10.10.10.3";
+      };
+      singleActiveUnits = [ "example-owned.service" ];
+    };
+    extra = lib.recursiveUpdate (lib.recursiveUpdate ddns upnp) {
+      services.router-ddns.ha.singleActiveOwner = true;
+      services.router-upnp.ha.singleActiveOwner = true;
+      systemd.services.example-owned.script = "true";
+    };
+  });
+
   router-ha-ra-unset-fails-eval = eval.mkNixosEvalFailureCheck "router-ha-ra-unset" (pair { });
 
   router-ha-ra-unknown-network-fails-eval = eval.mkNixosEvalFailureCheck "router-ha-ra-unknown-network" (pair {

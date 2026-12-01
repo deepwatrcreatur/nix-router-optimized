@@ -52,7 +52,30 @@ let
 
       echo "evaluation failed as expected" > "$out"
     '';
+
+  # Builds the unit files of every systemd unit whose name starts with one of
+  # unitPrefixes. A unit file references its scripts, so this builds them
+  # too, including their shellcheck (modules/lib/shell.nix); the eval checks
+  # above only compute drvPath and never build a script.
+  mkNixosUnitsBuildCheck =
+    name: unitPrefixes: modules:
+    let
+      units = (nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          baseModule
+        ] ++ modules;
+      }).config.systemd.units;
+      selected = lib.filterAttrs (unit: _: lib.any (p: lib.hasPrefix p unit) unitPrefixes) units;
+    in
+    assert lib.assertMsg (selected != { }) "${name}: no systemd unit matches ${toString unitPrefixes}";
+    pkgs.linkFarm "router-${name}-units" (
+      lib.mapAttrsToList (unit: u: {
+        name = unit;
+        path = u.unit;
+      }) selected
+    );
 in
 {
-  inherit mkNixosEvalCheck mkNixosEvalFailureCheck;
+  inherit mkNixosEvalCheck mkNixosEvalFailureCheck mkNixosUnitsBuildCheck;
 }
