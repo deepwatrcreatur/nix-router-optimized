@@ -214,6 +214,7 @@ in
     "conntrackd"
     "inadyn"
     "miniupnpd"
+    "router-ddns"
   ] ([ self.nixosModules.router-bgp ] ++ pair {
     ha = {
       unicastPeers = [ "10.10.10.3" ];

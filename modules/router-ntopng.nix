@@ -9,6 +9,8 @@
 with lib;
 
 let
+  # WHY: shellcheck generated scripts at build time (modules/lib/shell.nix).
+  inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
   cfg = config.services.router-ntopng;
   hasRouterOption = path: hasAttrByPath path options;
   optimizationInterfaces =
@@ -46,7 +48,7 @@ let
     else
       "${defaultListenAddress}:${toString cfg.port}";
 
-  waitForListenAddressScript = pkgs.writeShellScript "wait-for-router-ntopng-address" ''
+  waitForListenAddressScript = writeCheckedShellScript "wait-for-router-ntopng-address" ''
     set -eu
 
     addr="$1"

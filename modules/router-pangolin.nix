@@ -10,6 +10,8 @@
 with lib;
 
 let
+  # WHY: shellcheck generated scripts at build time (modules/lib/shell.nix).
+  inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
   cfg = config.services.router-pangolin;
   hasRouterOption = path: hasAttrByPath path options;
   # WHY: gerbil < 1.5.2 closes its relay packet channel twice on shutdown
@@ -153,7 +155,7 @@ in
           # every start (not via tmpfiles) also covers it being deleted while
           # the system runs; an existing directory keeps its mode.
           ExecStartPre = lib.mkBefore [
-            "+${pkgs.writeShellScript "pangolin-etc-dir" ''
+            "+${writeCheckedShellScript "pangolin-etc-dir" ''
               [ -d /etc/pangolin ] || ${pkgs.coreutils}/bin/install -d -m 0750 -o pangolin -g fossorial /etc/pangolin
             ''}"
           ];

@@ -9,6 +9,8 @@
 with lib;
 
 let
+  # WHY: shellcheck generated scripts at build time (modules/lib/shell.nix).
+  inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
   cfg = config.services.router-ddns;
   hasRouterHa = options ? services.router-ha.singleActiveUnits;
   routerHaEnabled = hasRouterHa && (config.services.router-ha.enable or false);
@@ -29,7 +31,7 @@ let
   labelToHostname =
     label: if label == "@" then cloudflareZoneName else "${label}.${cloudflareZoneName}";
   cloudflareHostnames = (map labelToHostname cfg.cloudflare.labels) ++ cfg.cloudflare.hostnames;
-  writeCloudflareInclude = pkgs.writeShellScript "router-ddns-write-cloudflare-include" ''
+  writeCloudflareInclude = writeCheckedShellScript "router-ddns-write-cloudflare-include" ''
     set -euo pipefail
 
     token="$(${pkgs.coreutils}/bin/tr -d '\n' < ${escapeShellArg cloudflareApiTokenFile})"
@@ -205,7 +207,7 @@ in
       # killed it and left the unit failed (2026-11-27). Wait for a default
       # route on the WAN; give up after 60 s and let inadyn report the failure.
       serviceConfig.ExecStartPre = mkIf (routerHaEnabled && (config.services.router-ha.wan.enable or false)) (mkAfter [
-        (pkgs.writeShellScript "router-ddns-wait-for-wan" ''
+        (writeCheckedShellScript "router-ddns-wait-for-wan" ''
           wan=${escapeShellArg config.services.router-ha.wan.interface}
           for _ in $(${pkgs.coreutils}/bin/seq 120); do
             # Either family: an IPv6-only WAN has no IPv4 default route.
@@ -226,7 +228,7 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = pkgs.writeShellScript "router-ddns-clear-cache" ''
+        ExecStart = writeCheckedShellScript "router-ddns-clear-cache" ''
           if [ -d /var/cache/inadyn ]; then
             ${pkgs.findutils}/bin/find /var/cache/inadyn -mindepth 1 -delete
           fi

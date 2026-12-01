@@ -11,6 +11,8 @@
 with lib;
 
 let
+  # WHY: shellcheck generated scripts at build time (modules/lib/shell.nix).
+  inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
   cfg = config.services.router-multicast;
   hasRouterFirewall = hasAttrByPath [ "services" "router-firewall" "enable" ] options;
   firewallEnabled = hasRouterFirewall && (config.services.router-firewall.enable or false);
@@ -55,7 +57,7 @@ let
   # WHY: igmpproxy reads interface addresses once at start and ignores an
   # interface without IPv4, so wait for all of them; on timeout the unit
   # fails and systemd retries.
-  waitForAddresses = pkgs.writeShellScript "router-multicast-wait-addresses" ''
+  waitForAddresses = writeCheckedShellScript "router-multicast-wait-addresses" ''
     for _ in $(${pkgs.coreutils}/bin/seq 60); do
       missing=0
       for i in ${escapeShellArgs allInterfaces}; do
@@ -169,7 +171,7 @@ in
         # Keep retrying until the interfaces have addresses.
         startLimitIntervalSec = 0;
         serviceConfig = {
-          ExecStartPre = [ "${waitForAddresses}" ] ++ optional cfg.looseReversePathFilter "+${pkgs.writeShellScript "router-multicast-rp-filter" ''
+          ExecStartPre = [ "${waitForAddresses}" ] ++ optional cfg.looseReversePathFilter "+${writeCheckedShellScript "router-multicast-rp-filter" ''
             ${pkgs.coreutils}/bin/echo 2 > ${escapeShellArg "/proc/sys/net/ipv4/conf/${cfg.upstream.interface}/rp_filter"}
           ''}";
           ExecStart = "${pkgs.igmpproxy}/bin/igmpproxy -n ${configFile}";

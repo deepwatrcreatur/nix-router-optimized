@@ -9,6 +9,8 @@
 with lib;
 
 let
+  # WHY: shellcheck generated scripts at build time (modules/lib/shell.nix).
+  inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
   cfg = config.services.router-network-security;
   hasRouterOption = path: hasAttrByPath path options;
 
@@ -144,7 +146,7 @@ let
 
   suricataRulePath = "/var/lib/suricata/rules";
   packagedSuricataShare = "${cfg.suricata.package}/share/suricata";
-  suricataSeedScript = pkgs.writeShellScript "router-suricata-seed-rules" ''
+  suricataSeedScript = writeCheckedShellScript "router-suricata-seed-rules" ''
     set -euo pipefail
 
     install -d -m 0755 -o ${config.services.suricata.settings.run-as.user} -g ${config.services.suricata.settings.run-as.group} /var/lib/suricata

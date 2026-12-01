@@ -185,6 +185,10 @@ let
     inherit lib pkgs;
   };
 
+  scriptsBuildChecks = import ./scripts-build.nix {
+    inherit self lib eval;
+  };
+
   routerSlicesChecks = import ./router-slices.nix {
     inherit self lib eval;
   };
@@ -437,6 +441,7 @@ in
 // routerOptimizationsChecks
 // routerAssertionsChecks
 // shellLibChecks
+// scriptsBuildChecks
 // routerSlicesChecks
 // lib.mapAttrs' (
   name: module:

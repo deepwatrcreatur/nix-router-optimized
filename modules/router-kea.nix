@@ -9,6 +9,8 @@
 with lib;
 
 let
+  # WHY: shellcheck generated scripts at build time (modules/lib/shell.nix).
+  inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
   cfg = config.services.router-kea;
   routedIfaces = config.services.router-networking.routedInterfaces or { };
   hasRouterFirewall = hasAttrByPath [ "services" "router-firewall" "enable" ] options;
@@ -159,7 +161,7 @@ let
   # Script that writes the full Kea D2 config including TSIG secret at runtime.
   # Runs as ExecStartPre (+prefix = root) for kea-dhcp-ddns-server so the
   # secret never enters the Nix store and never appears in ps output.
-  writeD2Config = pkgs.writeShellScript "kea-write-d2-config" ''
+  writeD2Config = writeCheckedShellScript "kea-write-d2-config" ''
     set -euo pipefail
     TMPFILE=$(${pkgs.coreutils}/bin/mktemp)
     trap '${pkgs.coreutils}/bin/rm -f "$TMPFILE"' EXIT
@@ -212,7 +214,7 @@ let
   keaDhcp4LeaseHeader =
     "address,hwaddr,client_id,valid_lifetime,expire,subnet_id,fqdn_fwd,fqdn_rev,hostname,state,user_context,pool_id";
 
-  ensureKeaLeaseStateScript = pkgs.writeShellScript "router-kea-ensure-state" ''
+  ensureKeaLeaseStateScript = writeCheckedShellScript "router-kea-ensure-state" ''
     set -euo pipefail
 
     install -d -m 0750 -o kea -g kea /var/lib/private/kea /var/lib/kea
@@ -249,7 +251,7 @@ let
     ${pkgs.findutils}/bin/find /var/lib/private/kea /var/lib/kea -name "dhcp4.leases.incompatible.*" -mtime +1 -delete 2>/dev/null || true
   '';
 
-  waitForLanReadyScript = pkgs.writeShellScript "router-kea-wait-for-lan-ready" ''
+  waitForLanReadyScript = writeCheckedShellScript "router-kea-wait-for-lan-ready" ''
     set -euo pipefail
     SECONDS=0
     ${concatMapStringsSep "\n" (iface: ''

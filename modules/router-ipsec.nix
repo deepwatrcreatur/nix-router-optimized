@@ -12,6 +12,8 @@
 with lib;
 
 let
+  # WHY: shellcheck generated scripts at build time (modules/lib/shell.nix).
+  inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
   cfg = config.services.router-ipsec;
   ipLib = import ./lib/ip.nix { inherit lib; };
   hasRouterFirewall = hasAttrByPath [ "services" "router-firewall" "enable" ] options;
@@ -179,7 +181,7 @@ let
 
   # INVARIANT: secrets are hex-encoded so any PSK byte survives swanctl's
   # quoting; the file is root-only under /run.
-  writeSecrets = pkgs.writeShellScript "router-ipsec-secrets" ''
+  writeSecrets = writeCheckedShellScript "router-ipsec-secrets" ''
     set -euo pipefail
     umask 077
     ${pkgs.coreutils}/bin/install -d -m 0700 /run/router-ipsec

@@ -9,6 +9,8 @@
 with lib;
 
 let
+  # WHY: shellcheck generated scripts at build time (modules/lib/shell.nix).
+  inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
   cfg = config.services.router-homelab;
   hasRouterOption = path: hasAttrByPath path options;
   routedIfaces =
@@ -16,7 +18,7 @@ let
       config.services.router-networking.routedInterfaces or { }
     else
       { };
-  waitForListenAddressScript = pkgs.writeShellScript "wait-for-router-homelab-address" ''
+  waitForListenAddressScript = writeCheckedShellScript "wait-for-router-homelab-address" ''
     set -eu
 
     addr="$1"

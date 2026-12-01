@@ -21,6 +21,11 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 - `router-technitium` uses `writeCheckedShellScript` for its ten script
   builders. New checks `router-technitium-scripts-build` and
   `router-technitium-zone-ha-scripts-build` build all of them.
+- The remaining modules with generated scripts use it too: dns-blocklists,
+  monitoring, router-ddns, router-homelab, router-ipsec, router-kea,
+  router-multicast, router-network-security, router-ntopng and
+  router-pangolin. `tests/scripts-build.nix` builds their units. No module
+  uses `pkgs.writeShellScript` any more.
 
 ### Fixed
 
