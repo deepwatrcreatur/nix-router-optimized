@@ -214,9 +214,10 @@ in
     "conntrackd"
     "inadyn"
     "miniupnpd"
-  ] (pair {
+  ] ([ self.nixosModules.router-bgp ] ++ pair {
     ha = {
       unicastPeers = [ "10.10.10.3" ];
+      peerWaitSec = 60;
       routerAdvertisements.mode = "vrrp-owner";
       wan = {
         enable = true;
@@ -235,6 +236,12 @@ in
     extra = lib.recursiveUpdate (lib.recursiveUpdate ddns upnp) {
       services.router-ddns.ha.singleActiveOwner = true;
       services.router-upnp.ha.singleActiveOwner = true;
+      services.router-bgp = {
+        enable = true;
+        asn = 65001;
+        neighbors."10.10.10.9".remoteAs = 65002;
+        ha.singleActiveOwner = true;
+      };
       systemd.services.example-owned.script = "true";
     };
   });
