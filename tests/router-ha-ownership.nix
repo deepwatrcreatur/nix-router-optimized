@@ -223,7 +223,12 @@ in
         enable = true;
         interface = "wan0";
         clonedMac = "02:00:00:00:00:01";
-        healthCheck.enable = true;
+        # One target: the probe loop is a single-item loop (SC2043), which
+        # must not fail the build.
+        healthCheck = {
+          enable = true;
+          targets = [ "1.1.1.1" ];
+        };
       };
       conntrackSync = {
         enable = true;
