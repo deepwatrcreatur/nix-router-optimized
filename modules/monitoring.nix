@@ -3,13 +3,15 @@
 with lib;
 
 let
+  # WHY: shellcheck generated scripts at build time (modules/lib/shell.nix).
+  inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
   cfg = config.router.monitoring;
   optimizationInterfaces = config.services.router-optimizations.interfaces or { };
   grafanaDashboardsDir =
     if cfg.grafanaDashboardsDir != null then cfg.grafanaDashboardsDir else "${cfg.grafanaDataDir}/dashboards";
   prometheusStatePath = "/var/lib/${cfg.prometheusStateDir}";
   interfaceRegex = concatStringsSep "|" effectiveInterfaces;
-  waitForListenAddressScript = pkgs.writeShellScript "wait-for-router-monitoring-address" ''
+  waitForListenAddressScript = writeCheckedShellScript "wait-for-router-monitoring-address" ''
     set -eu
 
     addr="$1"

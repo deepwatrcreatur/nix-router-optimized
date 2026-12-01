@@ -3,6 +3,8 @@
 with lib;
 
 let
+  # WHY: shellcheck generated scripts at build time (modules/lib/shell.nix).
+  inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
   cfg = config.services.router.dnsBlockLists;
 
   presetUrls = {
@@ -63,7 +65,7 @@ let
     optional hasTokenBootstrap "/var/lib/private/technitium-dns-server/nix-router-api-token"
     ++ optional (technitiumTokenFile != null) technitiumTokenFile;
 
-  blockListScript = pkgs.writeShellScript "technitium-sync-blocklists" ''
+  blockListScript = writeCheckedShellScript "technitium-sync-blocklists" ''
     set -euo pipefail
 
     API_TOKEN_FILE=""

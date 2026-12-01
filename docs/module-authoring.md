@@ -175,7 +175,8 @@ writeCheckedShellScript "router-foo-sync" ''
 - Eval checks (`mkNixosEvalCheck`) only compute a system's `drvPath`, so they
   never build a script or run its shellcheck. Add a
   `mkNixosUnitsBuildCheck` (`tests/nixos-eval.nix`) that builds the module's
-  unit files with most features on, as `router-ha-scripts-build` does. Probe
+  unit files with most features on, as `router-ha-scripts-build` does, or
+  add the module to `tests/scripts-build.nix`. Probe
   it once: put `echo $PROBE` in each script and confirm the check fails on
   every one.
 - `pkgs.writeShellApplication` builds a directory and prepends
