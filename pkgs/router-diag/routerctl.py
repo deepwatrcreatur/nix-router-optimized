@@ -711,9 +711,11 @@ def get_ha_data():
         time.sleep(0.2)
         role = read_text(HA_ROLE_FILE)
     kea_ha = get_kea_ha_state()
+    kea_ha["configured"] = bool((pair_cfg.get("kea_ha") or {}).get("enabled", False))
     conntrack = get_conntrack_state(pair_cfg)
     dns_full = get_dns_data()
     dns = {k: v for k, v in dns_full.items() if k != "schema_version"}
+    dns["configured"] = bool((pair_cfg.get("dns") or {}).get("enabled", False))
     if role is None:
         vrrp = unavailable(f"{HA_ROLE_FILE} not found (router-ha not enabled)")
     elif role == "":
@@ -851,28 +853,35 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
                 else:
                     backup_label, backup_ct, master_ct = None, None, None
                 if backup_ct is not None:
+                    ext_entries = backup_ct.get("external_cache_entries") or 0
+                    pkts_recv = backup_ct.get("packets_recv") or 0
+                    master_int = master_ct.get("internal_cache_entries") or 0
                     age = backup_ct.get("last_sync_age_seconds")
-                    if age is not None and age > conntrack_max_age:
-                        fail(
-                            "conntrack_stale",
-                            backup_label,
-                            f"conntrackd last sync age {age}s exceeds {conntrack_max_age}s",
-                        )
-                    elif all([
-                        (master_ct.get("internal_cache_entries") or 0) > 0,
-                        (backup_ct.get("external_cache_entries") or 0) == 0,
-                        (backup_ct.get("packets_recv") or 0) == 0,
-                    ]):
+                    if master_int > 0 and ext_entries == 0:
                         fail(
                             "conntrack_stale",
                             backup_label,
                             "backup conntrackd external cache is empty while master has active entries",
                         )
+                    elif all([
+                        ext_entries == 0,
+                        pkts_recv == 0,
+                        age is not None and age > conntrack_max_age,
+                    ]):
+                        fail(
+                            "conntrack_stale",
+                            backup_label,
+                            f"conntrackd has received no sync traffic and startup resync age {age}s exceeds {conntrack_max_age}s",
+                        )
 
     # Kea HA readiness
     local_kea = local.get("kea_ha") or {}
     peer_kea = (peer.get("kea_ha") or {}) if peer_reachable else {}
-    kea_expected = bool(local_kea.get("available") or (peer_reachable and peer_kea.get("available")))
+    kea_expected = any([
+        local_kea.get("configured"),
+        local_kea.get("available"),
+        peer_reachable and (peer_kea.get("configured") or peer_kea.get("available")),
+    ])
     if kea_expected:
         for label, kea in (("local", local_kea), ("peer", peer_kea)):
             if label == "peer" and not peer_reachable:
@@ -890,7 +899,11 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
     # Technitium DNS zone serial readiness
     local_dns = local.get("dns") or {}
     peer_dns = (peer.get("dns") or {}) if peer_reachable else {}
-    dns_expected = bool(local_dns.get("available") or (peer_reachable and peer_dns.get("available")))
+    dns_expected = any([
+        local_dns.get("configured"),
+        local_dns.get("available"),
+        peer_reachable and (peer_dns.get("configured") or peer_dns.get("available")),
+    ])
     if dns_expected:
         if not local_dns.get("available"):
             fail("dns_lag", "local", local_dns.get("reason") or "local Technitium DNS unavailable")

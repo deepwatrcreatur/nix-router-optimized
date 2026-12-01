@@ -56,8 +56,9 @@ in
             message = "pair.json must expose non-secret HA pair metadata for routerctl ha --pair.";
           }
           {
-            assertion = config.systemd.services ? router-ha-pair-status;
-            message = "router-ha-pair-status.service must be enabled when a peer address is configured.";
+            assertion = config.systemd.services ? router-ha-pair-status
+              && config.systemd.services.router-ha-pair-status.environment.PAIR_STATUS_BIND == "10.99.0.1";
+            message = "router-ha-pair-status.service must bind to the sync/local interface address rather than wildcard.";
           }
           {
             assertion = lib.hasInfix ''iifname "eth3" ip saddr 10.99.0.2 tcp dport 9198 accept'' fwRules;
@@ -184,6 +185,25 @@ in
     pinned = mod.evaluate_pair_readiness(make_node("router1", "master", 100, wan_pinned=True), backup, True)
     assert pinned["ready"] is False
     assert "wan_health_pinned" in pinned["reasons"], pinned
+
+    # Regression 1: long-running healthy pair (>300s since startup resync) with active cache stays ready
+    long_running = mod.evaluate_pair_readiness(master, make_node("router2", "backup", 90, ct_age=3600, dns_type="Secondary"), True)
+    assert long_running["ready"] is True, long_running
+
+    # Regression 2: configured Kea/DNS both unavailable must NOT be skipped
+    both_kea_down_m = make_node("router1", "master", 100, kea_avail=False, dns_type="Primary")
+    both_kea_down_b = make_node("router2", "backup", 90, kea_avail=False, dns_type="Secondary")
+    both_kea_down_m["kea_ha"]["configured"] = True
+    both_kea_down_b["kea_ha"]["configured"] = True
+    kea_both = mod.evaluate_pair_readiness(both_kea_down_m, both_kea_down_b, True)
+    assert kea_both["ready"] is False and "kea_partner_down" in kea_both["reasons"], kea_both
+
+    both_dns_down_m = make_node("router1", "master", 100, dns_type="Primary")
+    both_dns_down_b = make_node("router2", "backup", 90, dns_type="Secondary")
+    both_dns_down_m["dns"] = {"available": False, "configured": True, "reason": "bootstrap pending", "zones": []}
+    both_dns_down_b["dns"] = {"available": False, "configured": True, "reason": "bootstrap pending", "zones": []}
+    dns_both = mod.evaluate_pair_readiness(both_dns_down_m, both_dns_down_b, True)
+    assert dns_both["ready"] is False and "dns_lag" in dns_both["reasons"], dns_both
 
     # Conntrackd stats parser checks
     i, e = mod.parse_conntrackd_cache_stats("cache:internal\tactive objects:\t\t 93\ncache:external\tactive objects:\t\t 3168\n")

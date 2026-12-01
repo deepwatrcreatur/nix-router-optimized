@@ -1613,8 +1613,10 @@ in
         peerIsIpv6 = effectivePeerAddr != null && hasInfix ":" effectivePeerAddr;
         bindAddr =
           if ps.bindAddress != null then ps.bindAddress
-          else if peerIsIpv6 then "::"
-          else "0.0.0.0";
+          else if cts.enable then cts.localAddress
+          else if cfg.unicastSrcIp != null then cfg.unicastSrcIp
+          else if peerIsIpv6 then "::1"
+          else "127.0.0.1";
         routerctlPkg = pkgs.callPackage ../pkgs/router-diag { };
         pairStatusServer = pkgs.writers.writePython3Bin "router-ha-pair-status" {
           flakeIgnore = [ "E501" ];
@@ -1675,6 +1677,16 @@ in
               interface = if cts.enable then cts.interface else null;
               local_address = if cts.enable then cts.localAddress else null;
               peer_address = if cts.enable then cts.peerAddress else null;
+            };
+            kea_ha = {
+              enabled =
+                (config.services.router-kea.enable or false)
+                && (config.services.router-kea.dhcp4.ha.enable or false);
+            };
+            dns = {
+              enabled =
+                (config.services.router-technitium.enable or false)
+                && (config.services.router-technitium.zoneReplication.ha.enable or false);
             };
           };
         }
