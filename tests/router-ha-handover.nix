@@ -104,8 +104,35 @@ in
     assert not ok and "IPv4 lease" in err, (ok, err)
 
     pinned_peer = {"vrrp": {"wan_health_pinned": True}, "wan": base_peer["wan"]}
-    ok, err = mod.peer_wan_ready(pinned_peer, expect_v6=False)
+    ok, err = mod.peer_wan_ready(pinned_peer, expect_v6=False, expect_wan=True)
     assert not ok and "pinned" in err, (ok, err)
+
+    # Regression: peer without wan metadata (older revision) must fail when expect_wan=True
+    missing_wan = {"vrrp": {"wan_health_pinned": False}}
+    ok, err = mod.peer_wan_ready(missing_wan, expect_v6=False, expect_wan=True)
+    assert not ok and "did not report WAN state" in err, (ok, err)
+
+    # 2. cmd_ha_handover() refuses priority 255 (VRRP address owner) before writing files
+    with tempfile.TemporaryDirectory() as td:
+        mod.HA_HANDOVER_UNTIL_FILE = os.path.join(td, "handover-until")
+        mod.HA_HANDOVER_YIELD_FILE = os.path.join(td, "handover-yield-until")
+        orig_get_pair = mod.get_ha_pair_data
+        mod.get_ha_pair_data = lambda **kwargs: {
+            "ready": True,
+            "reasons": [],
+            "local": {"vrrp": {"available": True, "role": "master", "configured_priority": 255}, "wan": {"configured": False}},
+            "peer": {"node": "router2"},
+        }
+        try:
+            args = types.SimpleNamespace(
+                json=True, cancel=False, hold_seconds=30, hold_minutes=15.0,
+                timeout=10, peer_url=None, peer_file=None, conntrack_max_age=120,
+            )
+            rc = mod.cmd_ha_handover(args)
+            assert rc == 1, rc
+            assert not os.path.exists(mod.HA_HANDOVER_UNTIL_FILE)
+        finally:
+            mod.get_ha_pair_data = orig_get_pair
 
     # 2. cmd_ha_handover() refuses without writing handover files when pair is unready
     with tempfile.TemporaryDirectory() as td:

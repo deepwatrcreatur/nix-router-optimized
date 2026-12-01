@@ -1086,9 +1086,15 @@ def clear_handover_files():
             pass
 
 
-def peer_wan_ready(peer, expect_v6=False):
-    wan = peer.get("wan") or {}
-    if not wan.get("configured"):
+def peer_wan_ready(peer, expect_v6=False, expect_wan=False):
+    wan = peer.get("wan")
+    if not isinstance(wan, dict) or wan.get("configured") is None:
+        if expect_wan:
+            return False, "peer did not report WAN state (upgrade peer before handover)"
+        return True, None
+    if wan.get("configured") is False:
+        if expect_wan:
+            return False, "peer WAN ownership is not configured while local node owns WAN"
         if wan.get("ipv4_forwarding") is False:
             return False, "peer IPv4 forwarding is disabled"
         if expect_v6 and wan.get("ipv6_forwarding") is False:
@@ -1166,6 +1172,19 @@ def cmd_ha_handover(args):
             1,
         )
 
+    if local_vrrp.get("configured_priority") == 255:
+        return emit(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "ok": False,
+                "action": "handover",
+                "reasons": ["address_owner_cannot_pin"],
+                "message": "planned handover refused: priority 255 (VRRP address owner) cannot be pinned by track scripts",
+                "readiness": readiness,
+            },
+            1,
+        )
+
     if not readiness.get("ready"):
         return emit(
             {
@@ -1180,7 +1199,8 @@ def cmd_ha_handover(args):
         )
 
     local_wan = (readiness.get("local") or {}).get("wan") or {}
-    expect_v6 = bool(local_wan.get("configured") and local_wan.get("has_default_v6"))
+    expect_wan = bool(local_wan.get("configured"))
+    expect_v6 = bool(expect_wan and local_wan.get("has_default_v6"))
 
     # 2. Pin priority to 1 for hold_seconds, then yield briefly (FAULT -> priority-0)
     # so the peer takes over immediately while keepalived stays running.
@@ -1209,7 +1229,7 @@ def cmd_ha_handover(args):
         elif pv.get("role") != "master":
             last_reason = f"peer role is still {pv.get('role')}"
         else:
-            wan_ok, wan_err = peer_wan_ready(peer_now, expect_v6=expect_v6)
+            wan_ok, wan_err = peer_wan_ready(peer_now, expect_v6=expect_v6, expect_wan=expect_wan)
             if wan_ok:
                 peer_node = peer_now.get("node") or peer_node
                 return emit(
