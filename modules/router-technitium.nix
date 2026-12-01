@@ -374,9 +374,12 @@ let
         type = types.listOf types.str;
         default = [ ];
         description = ''
-          Optional explicit Technitium update security policies. When unset, the
-          module derives a TSIG-based policy suitable for forward or reverse DNS
-          updates.
+          Optional explicit Technitium update security policies
+          (`<key>|<domain>|<types>`). When unset, the module allows the
+          `rfc2136.tsigKeyName` key to update any record type on names below
+          the zone apex (`<key>|*.<zone>|ANY`). A list for Kea D2 must allow
+          `ANY`: D2 deletes names with a type-ANY update, and Technitium
+          refuses it otherwise.
         '';
       };
     };
@@ -629,11 +632,13 @@ let
 
     ${concatMapStringsSep "\n" (zone:
       let
-        defaultUpdateSecurityPolicy =
-          if hasSuffix ".arpa" zone.name then
-            "${cfg.rfc2136.tsigKeyName}|*.${zone.name}|PTR,DHCID"
-          else
-            "${cfg.rfc2136.tsigKeyName}|*.${zone.name}|A,AAAA,DHCID";
+        # GOTCHA: Kea D2 removes a name with "delete all RRsets" (type ANY)
+        # in its second forward step and in the reverse step. Technitium checks
+        # each update record's type against the policy, so a list without ANY
+        # refuses every removal and leaves PTR and DHCID records behind. ANY
+        # admits every type, so the scope is the key and the names below the
+        # apex. WHY: docs/router-technitium-automation.md#dynamic-dns-updates
+        defaultUpdateSecurityPolicy = "${cfg.rfc2136.tsigKeyName}|*.${zone.name}|ANY";
         # GOTCHA: policy rows are pipe-separated like tsigKeys; commas only
         # separate record types inside a row.
         updateSecurityPolicies = concatStringsSep "|"

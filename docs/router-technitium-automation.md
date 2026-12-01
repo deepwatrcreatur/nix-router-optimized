@@ -248,6 +248,38 @@ technitium_api "http://127.0.0.1:5380/api/zones/list" | jq '.response.zones[] | 
 dig @127.0.0.1 router.home.example +short
 ```
 
+## Dynamic DNS updates
+
+`services.router-technitium.rfc2136` lets Kea's DHCP-DDNS server (D2) register
+leases in a zone, signed with the `rfc2136.tsigKeyName` TSIG key. Each zone gets
+an update security policy. Unless you set `updateSecurityPolicies`, it is
+`<key>|*.<zone>|ANY`: that key may write any record type on names below the
+apex, and nothing else may write.
+
+The type is `ANY` because of how D2 removes a name. When a lease is released or
+expires, D2 (in its default `check-with-dhcid` mode) sends:
+
+1. a delete of the A or AAAA record, conditional on the name's DHCID;
+2. a delete of all record sets at the name (type ANY), conditional on no A or
+   AAAA being left;
+3. a delete of all record sets at the reverse name (type ANY).
+
+Technitium checks the type of every update record against the policy, and
+only `ANY` in the policy admits a type-ANY delete. Until 2026-12 the default
+listed `A,AAAA,DHCID` and `PTR,DHCID`. With that default, step 1 succeeded,
+step 2 was refused, D2 then skipped step 3, and every released or expired
+lease left its PTR and DHCID records behind. Technitium logged these as
+`refused a zone UPDATE request [<name> ANY ANY] due to Dynamic Updates
+Security Policy`.
+
+If you set `updateSecurityPolicies` yourself for a D2 zone, include `ANY`.
+Records orphaned under the old default are not removed by the fix. Delete
+them in the web UI, or find them by their DHCID records
+(`dig @<server> <name> DHCID`).
+
+`vm-router-technitium-ddns` registers a lease through Kea and releases it, and
+asserts that the A, PTR and DHCID records are all removed.
+
 ## Static host records and pruning
 
 `technitium-sync-static-hosts` creates an `A` record per `staticHosts` entry and

@@ -8,7 +8,16 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- `services.router-technitium.rfc2136`: the default update security policy
+  now allows type `ANY` (`<key>|*.<zone>|ANY`). Kea D2 deletes names with
+  type-ANY updates, and Technitium refused them under the old default
+  (`A,AAAA,DHCID` and `PTR,DHCID`). Every released or expired lease kept its
+  PTR and DHCID records. Records orphaned before the fix stay; see
+  [`docs/router-technitium-automation.md`](docs/router-technitium-automation.md#dynamic-dns-updates).
+  An explicit `updateSecurityPolicies` list for a D2 zone must include `ANY`.
+  New check: `vm-router-technitium-ddns`.
 
 ## v0.11.0 (2026-11-28)
 

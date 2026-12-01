@@ -244,6 +244,10 @@ let
   vmIpsecCheck = import ./vm/router-ipsec.nix {
     inherit self lib pkgs;
   };
+
+  vmTechnitiumDdnsCheck = import ./vm/router-technitium-ddns.nix {
+    inherit self lib pkgs;
+  };
 in
 {
   vm-smoke = vmSmokeCheck;
@@ -257,6 +261,7 @@ in
   vm-router-security-hardened = vmSecurityHardenedCheck;
   vm-router-ha-wan-health = vmHaWanHealthCheck;
   vm-router-technitium-zone-ha = vmTechnitiumZoneHaCheck;
+  vm-router-technitium-ddns = vmTechnitiumDdnsCheck;
   vm-router-dhcp-relay = vmDhcpRelayCheck;
   vm-router-ipv6-downstream = vmIpv6DownstreamCheck;
   vm-router-multicast = vmMulticastCheck;

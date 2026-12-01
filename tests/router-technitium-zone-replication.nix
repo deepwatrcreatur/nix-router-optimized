@@ -412,4 +412,43 @@ in
           ];
         })
       ]);
+
+  # Kea D2 removes names with type-ANY deletes; a default policy without ANY
+  # leaves PTR and DHCID records behind (vm-router-technitium-ddns).
+  router-technitium-rfc2136-policy-eval =
+    eval.mkNixosEvalCheck "router-technitium-rfc2136-policy"
+      (base ++ [
+        {
+          services.router-technitium.rfc2136 = {
+            enable = true;
+            tsigKeyFile = "/run/secrets/kea-ddns";
+            zones = [
+              { name = "home.example"; }
+              { name = "10.in-addr.arpa"; }
+              {
+                name = "lab.example";
+                updateSecurityPolicies = [ "kea-ddns|*.lab.example|A,DHCID" ];
+              }
+            ];
+          };
+        }
+        ({ config, ... }:
+          let
+            rfc2136 = unitScript config "technitium-enable-rfc2136" "technitium-enable-rfc2136";
+          in
+          {
+            assertions = [
+              {
+                assertion =
+                  lib.hasInfix "updateSecurityPolicies=kea-ddns|*.home.example|ANY" rfc2136
+                  && lib.hasInfix "updateSecurityPolicies=kea-ddns|*.10.in-addr.arpa|ANY" rfc2136;
+                message = "the default update policy must allow type ANY, or Technitium refuses Kea D2's removals.";
+              }
+              {
+                assertion = lib.hasInfix "updateSecurityPolicies=kea-ddns|*.lab.example|A,DHCID" rfc2136;
+                message = "an explicit updateSecurityPolicies list must be sent unchanged.";
+              }
+            ];
+          })
+      ]);
 }
