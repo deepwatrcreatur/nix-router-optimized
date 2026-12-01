@@ -9,6 +9,9 @@
 with lib;
 
 let
+  # WHY: these scripts run as root against the DNS server; shellcheck them
+  # at build time (modules/lib/shell.nix).
+  inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
   cfg = config.services.router-technitium;
   secretName = cfg.apiKeySecretName;
   bootstrapSecretName = cfg.bootstrapPasswordSecretName;
@@ -535,7 +538,7 @@ let
     }
   '';
 
-  apiTokenBootstrapScript = pkgs.writeShellScript "technitium-bootstrap-api-token" ''
+  apiTokenBootstrapScript = writeCheckedShellScript "technitium-bootstrap-api-token" ''
     set -euo pipefail
 
     TOKEN_FILE="${runtimeApiTokenPath}"
@@ -606,7 +609,7 @@ let
     echo "Generated a node-local Technitium automation token"
   '';
 
-  rfc2136Script = pkgs.writeShellScript "technitium-enable-rfc2136" ''
+  rfc2136Script = writeCheckedShellScript "technitium-enable-rfc2136" ''
     set -euo pipefail
 
     ${commonShellHelpers}
@@ -814,7 +817,7 @@ let
     }
   '';
 
-  zoneReplicationScript = pkgs.writeShellScript "technitium-zone-replication" ''
+  zoneReplicationScript = writeCheckedShellScript "technitium-zone-replication" ''
     set -euo pipefail
 
     # INVARIANT: replication, reconcile and the HA owner share owned-secondaries
@@ -1017,7 +1020,7 @@ let
     echo "Technitium zone replication configured"
   '';
 
-  haOwnerScript = action: pkgs.writeShellScript "technitium-zone-ha-${action}" ''
+  haOwnerScript = action: writeCheckedShellScript "technitium-zone-ha-${action}" ''
     set -euo pipefail
 
     # INVARIANT: replication, reconcile and the HA owner share owned-secondaries
@@ -1067,7 +1070,7 @@ let
     exit "$rc"
   '';
 
-  ntpSyncScript = pkgs.writeShellScript "technitium-sync-ntp-option" ''
+  ntpSyncScript = writeCheckedShellScript "technitium-sync-ntp-option" ''
     set -euo pipefail
 
     ${commonShellHelpers}
@@ -1112,7 +1115,7 @@ let
     echo "Technitium NTP option 42 synchronized"
   '';
 
-  listenerSyncScript = pkgs.writeShellScript "technitium-sync-listeners" ''
+  listenerSyncScript = writeCheckedShellScript "technitium-sync-listeners" ''
     set -euo pipefail
 
     ${commonShellHelpers}
@@ -1160,7 +1163,7 @@ let
     echo "Technitium DNS listeners synchronized"
   '';
 
-  dnssecSyncScript = pkgs.writeShellScript "technitium-sync-dnssec" ''
+  dnssecSyncScript = writeCheckedShellScript "technitium-sync-dnssec" ''
     set -euo pipefail
 
     ${commonShellHelpers}
@@ -1185,7 +1188,7 @@ let
     echo "Technitium DNSSEC validation synchronized ($VALUE)"
   '';
 
-  encryptedDnsSyncScript = pkgs.writeShellScript "technitium-sync-encrypted-dns" ''
+  encryptedDnsSyncScript = writeCheckedShellScript "technitium-sync-encrypted-dns" ''
     set -euo pipefail
     umask 077
 
@@ -1288,7 +1291,7 @@ let
   dhcpScopesJson = pkgs.writeText "technitium-dhcp-scopes.json" (
     builtins.toJSON (mapAttrsToList (name: scope: scope // { inherit name; }) cfg.scopes)
   );
-  dhcpScopeScript = pkgs.writeShellScript "technitium-sync-dhcp-scopes" ''
+  dhcpScopeScript = writeCheckedShellScript "technitium-sync-dhcp-scopes" ''
     set -euo pipefail
 
     ${commonShellHelpers}
@@ -1404,7 +1407,7 @@ let
 
     echo "Technitium DHCP scopes synchronized"
   '';
-  dhcpReservationScript = pkgs.writeShellScript "technitium-sync-dhcp-reservations" ''
+  dhcpReservationScript = writeCheckedShellScript "technitium-sync-dhcp-reservations" ''
     set -euo pipefail
 
     ${commonShellHelpers}
