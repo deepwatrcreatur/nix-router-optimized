@@ -1,0 +1,147 @@
+{
+  self,
+  lib,
+  eval,
+  pkgs,
+}:
+
+# The abort fence (router-4gf): keepalived wiring, coexistence with a
+# consumer's own keepalived conditions, and routerctl fence/unfence.
+let
+  routerctlSrc = ../pkgs/router-diag/routerctl.py;
+  fenceFile = "/var/lib/router-ha/fenced";
+
+  node = extra: [
+    self.nixosModules.router-ha
+    (lib.recursiveUpdate {
+      networking.hostName = lib.mkForce "router1";
+      services.router-ha = {
+        enable = true;
+        role = "master";
+        vrrpInterface = "eth2";
+        virtualIp = "10.0.10.1/24";
+        vrrpPasswordFile = "/run/secrets/vrrp-password";
+      };
+    } extra)
+  ];
+
+  check = name: modules: assertions: eval.mkNixosEvalCheck name (modules ++ [ ({ config, ... }: { assertions = assertions config; }) ]);
+in
+{
+  router-ha-fence-eval =
+    check "router-ha-fence"
+      (node {
+        services.router-ha.fence.guards = [ "/run/current-system/sw/bin/true" ];
+        # A consumer's own fence, as nix-clan-homelab's router-role sets.
+        systemd.services.keepalived.unitConfig.ConditionPathExists = "!/var/lib/router-failover/demoted";
+      })
+      (config:
+        let
+          ka = config.services.keepalived;
+          conditions = config.systemd.services.keepalived.unitConfig.ConditionPathExists;
+        in
+        [
+          {
+            assertion = lib.elem "router_ha_fence" ka.vrrpInstances.main.trackScripts;
+            message = "router-ha must track router_ha_fence.";
+          }
+          {
+            # SECURITY: weight 0 is FAULT; a weight would only lower priority,
+            # and a fenced node could still win against a weaker peer.
+            assertion = ka.vrrpScripts.router_ha_fence.weight == 0;
+            message = "router_ha_fence must use weight 0 (FAULT on refusal).";
+          }
+          {
+            assertion = lib.elem "!${fenceFile}" conditions && lib.elem "!/var/lib/router-failover/demoted" conditions;
+            message = "keepalived must keep both the router-ha fence condition and the consumer's own.";
+          }
+          {
+            assertion = lib.elem "d /var/lib/router-ha 0755 root root -" config.systemd.tmpfiles.rules;
+            message = "the fence directory must exist for routerctl ha fence.";
+          }
+        ]);
+
+  router-ha-fence-relative-guard-fails-eval = eval.mkNixosEvalFailureCheck "router-ha-fence-relative-guard" (node {
+    services.router-ha.fence.guards = [ "check-peer" ];
+  });
+
+  # Builds keepalived's config, so the fence script and its guards pass shellcheck.
+  router-ha-fence-scripts-build = eval.mkNixosUnitsBuildCheck "router-ha-fence-scripts" [ "keepalived" ] (node {
+    services.router-ha.fence.guards = [ "/run/current-system/sw/bin/true" ];
+  });
+
+  # routerctl: the fenced flag, the readiness gate on either node, and
+  # fence/unfence writing and clearing the marker.
+  router-ha-fence-unit = pkgs.runCommand "router-ha-fence-unit" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    python3 - ${routerctlSrc} <<'EOF'
+    import importlib.util
+    import io
+    import os
+    import sys
+    import tempfile
+    import types
+    from contextlib import redirect_stdout
+
+    spec = importlib.util.spec_from_file_location("routerctl", sys.argv[1])
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.HA_FENCE_FILE == "${fenceFile}", mod.HA_FENCE_FILE
+
+    def node(name, role, fenced=False):
+        return {
+            "node": name,
+            "vrrp": {
+                "available": True,
+                "role": role,
+                "keepalived_active": True,
+                "wan_health_pinned": False,
+                "handover_pinned": False,
+                "fenced": fenced,
+            },
+            "conntrack": {"configured": False, "active": False},
+            "kea_ha": {"configured": False},
+            "dns": {"configured": False},
+        }
+
+    ok = mod.evaluate_pair_readiness(node("r1", "master"), node("r2", "backup"), True)
+    assert "fenced" not in ok["reasons"], ok
+    for local, peer, where in (
+        (node("r1", "master", fenced=True), node("r2", "backup"), "local"),
+        (node("r1", "master"), node("r2", "backup", fenced=True), "peer"),
+    ):
+        res = mod.evaluate_pair_readiness(local, peer, True)
+        assert res["ready"] is False and "fenced" in res["reasons"], res
+        assert any(c["code"] == "fenced" and c["node"] == where for c in res["checks"]), res
+
+    metrics = mod.format_ha_prometheus_metrics({"vrrp": {"available": True, "role": "fault", "fenced": True}})
+    assert "router_ha_fenced 1" in metrics, metrics
+    metrics = mod.format_ha_prometheus_metrics({"vrrp": {"available": True, "role": "backup"}})
+    assert "router_ha_fenced 0" in metrics, metrics
+
+    tmp = tempfile.mkdtemp()
+    mod.HA_FENCE_FILE = os.path.join(tmp, "state", "fenced")
+    started = []
+    mod.run_cmd = lambda cmd, timeout=5: (started.append(cmd), (0, "", ""))[1]
+    args = types.SimpleNamespace(json=True)
+
+    with redirect_stdout(io.StringIO()):
+        assert mod.cmd_ha_fence(args, True) == 0
+    assert os.path.exists(mod.HA_FENCE_FILE)
+    assert started == [], "fence must not touch keepalived; the track script faults it"
+
+    with redirect_stdout(io.StringIO()):
+        assert mod.cmd_ha_fence(args, False) == 0
+    assert not os.path.exists(mod.HA_FENCE_FILE)
+    assert started == [["systemctl", "start", "keepalived.service"]], started
+
+    # unfence is idempotent, and reports a keepalived that will not start.
+    mod.run_cmd = lambda cmd, timeout=5: (1, "", "Unit failed")
+    out = io.StringIO()
+    with redirect_stdout(out):
+        assert mod.cmd_ha_fence(args, False) == 1
+    assert "starting keepalived failed" in out.getvalue(), out.getvalue()
+    print("fence unit checks passed")
+    EOF
+    touch $out
+  '';
+}

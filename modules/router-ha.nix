@@ -17,6 +17,19 @@ let
   wanProbeJsonFile = haState.files.wanProbeJson;
   recoveryJsonFile = haState.files.recoveryJson;
   transitionsJsonFile = haState.files.transitionsJson;
+  # SECURITY: the abort fence (docs/router-ha-pair-guide.md#abort-fence).
+  # Persistent, so a fenced node stays out of the election across reboots;
+  # routerctl ha fence/unfence write it at this fixed path.
+  fenceFile = haState.fenceFile;
+  fenceScript = writeCheckedShellScript "router-ha-fence" ''
+    if [ -e ${escapeShellArg fenceFile} ]; then
+      exit 1
+    fi
+    ${concatMapStrings (guard: ''
+      ${escapeShellArg guard} || exit 1
+    '') cfg.fence.guards}
+    exit 0
+  '';
   # masterOnlyUnits split by unit type: { service = [ "pangolin" ]; ... }.
   masterOnlyTypes = [ "service" "socket" "timer" "path" ];
   masterOnlyOf = type: map (removeSuffix ".${type}") (filter (hasSuffix ".${type}") cfg.masterOnlyUnits);
@@ -1396,6 +1409,27 @@ in
       '';
     };
 
+    fence.guards = mkOption {
+      type = types.listOf types.path;
+      default = [ ];
+      example = literalExpression ''
+        [ (pkgs.writeShellScript "peer-is-static-primary" "! ping -c1 -W1 192.168.100.98") ]
+      '';
+      description = ''
+        Executables that may refuse promotion. keepalived runs them about
+        once a second; while any exits non-zero, or while the abort fence
+        marker `/var/lib/router-ha/fenced` exists, this node goes to FAULT:
+        it gives up MASTER, sends no adverts and never takes the VIP. Each
+        must finish within 5 seconds, or it counts as a refusal.
+
+        The marker is the operator's switch (`routerctl ha fence` /
+        `unfence`); guards are the consumer's own conditions. keepalived
+        does not start while the marker exists, so a fenced node stays out
+        of the election across reboots. A guard takes effect from its first
+        run, about a second after keepalived starts.
+      '';
+    };
+
     masterOnlyUnits = mkOption {
       type = types.listOf (types.strMatching ".+\\.(service|socket|timer|path)");
       default = [ ];
@@ -1970,6 +2004,7 @@ in
           ];
           trackScripts =
             [
+              "router_ha_fence"
               "router_ha_handover_yield"
               "router_ha_handover_pin"
             ]
@@ -1993,6 +2028,16 @@ in
 
       services.keepalived.vrrpScripts =
         {
+          # SECURITY: no weight, so a refusal is FAULT, not a lower priority:
+          # a fenced node never wins the election, whatever the peer's state.
+          router_ha_fence = {
+            script = "${fenceScript}";
+            interval = 1;
+            timeout = 5;
+            fall = 1;
+            rise = 1;
+            user = "root";
+          };
           # WHY: Planned handover (router-23p) yields briefly (FAULT -> priority-0
           # advert) so the peer promotes immediately without waiting for preempt_delay,
           # while keepalived stays running the whole time.
@@ -2127,6 +2172,11 @@ in
           "+${pkgs.coreutils}/bin/rm -f ${wanPenaltyFile} ${wanFailCountFile}"
         ]
       );
+
+      # SECURITY: a node fenced before a reboot must not elect itself before
+      # the track script's first run; keepalived waits for `unfence`.
+      systemd.services.keepalived.unitConfig.ConditionPathExists = [ "!${fenceFile}" ];
+      systemd.tmpfiles.rules = [ "d ${dirOf fenceFile} 0755 root root -" ];
 
       systemd.services.keepalived.serviceConfig.ExecStopPost = [
         "+${keepalivedStopScript}"

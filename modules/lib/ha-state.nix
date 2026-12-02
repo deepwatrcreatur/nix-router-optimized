@@ -38,6 +38,10 @@
   - `peer-services.json`: cached peer HA service classification inventory saved
     from the last reachable `pairStatus` poll so preferred-node-only services
     declared only on the peer are still reported unavailable after peer failure.
+  - `/var/lib/router-ha/fenced` (`fenceFile`, persistent, not under
+    `/run`): the abort fence marker written by `routerctl ha fence` and
+    removed by `unfence`. While it exists keepalived does not start and the
+    `router_ha_fence` track script holds a running keepalived in FAULT.
   - `/etc/router-ha/pair.json`: static pair metadata (`peer_address`,
     `pair_status_port`, etc.) rendered at activation time and read by
     `routerctl ha --pair`.
@@ -63,6 +67,9 @@ in
     handoverYieldUntil = "${runtimeDir}/handover-yield-until";
     partitionGuard = "${runtimeDir}/partition-guard";
   };
+
+  # SECURITY: persistent on purpose, so a fenced node stays out across reboots.
+  fenceFile = "/var/lib/router-ha/fenced";
 
   pairConfigFile = "/etc/router-ha/pair.json";
 }

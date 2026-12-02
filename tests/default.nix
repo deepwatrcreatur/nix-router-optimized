@@ -192,6 +192,10 @@ let
   routerHaServiceClassesChecks = import ./router-ha-service-classes.nix {
     inherit self lib eval;
   };
+  routerHaFenceChecks = import ./router-ha-fence.nix {
+    inherit self lib eval pkgs;
+  };
+
   routerOptimizationsChecks = import ./router-optimizations.nix {
     inherit self lib eval;
   };
@@ -549,6 +553,7 @@ in
 // routerctlUnitChecks
 // haStateAndNetworkNamesChecks
 // routerHaServiceClassesChecks
+// routerHaFenceChecks
 // routerNdppdChecks
 // routerOptimizationsChecks
 // routerAssertionsChecks

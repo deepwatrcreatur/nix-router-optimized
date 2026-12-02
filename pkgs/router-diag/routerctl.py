@@ -529,6 +529,9 @@ HA_CONNTRACK_LAST_SYNC_FILE = "/run/router-ha/conntrack-last-sync"
 HA_HANDOVER_UNTIL_FILE = "/run/router-ha/handover-until"
 HA_HANDOVER_YIELD_FILE = "/run/router-ha/handover-yield-until"
 HA_PARTITION_GUARD_FILE = "/run/router-ha/partition-guard"
+# SECURITY: the abort fence; router-ha's keepalived track script and unit
+# condition read this fixed path (modules/router-ha.nix fenceFile).
+HA_FENCE_FILE = "/var/lib/router-ha/fenced"
 KEA_HEALTHY_STATES = frozenset({"load-balancing", "hot-standby"})
 DEFAULT_CONNTRACK_MAX_AGE = 300
 
@@ -988,6 +991,7 @@ def get_ha_data():
             "handover_pinned": handover_pinned,
             "handover_until": handover_until,
             "partition_guard_active": os.path.exists(HA_PARTITION_GUARD_FILE),
+            "fenced": os.path.exists(HA_FENCE_FILE),
         }
     node_name = pair_cfg.get("node_name") or socket.gethostname()
     return {
@@ -1073,6 +1077,8 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
             fail("wan_health_pinned", "local", "local node WAN health check pinned VRRP priority to 1")
         if local_vrrp.get("handover_pinned"):
             fail("handover_pinned", "local", "local node has an active planned handover hold")
+        if local_vrrp.get("fenced"):
+            fail("fenced", "local", f"local node is fenced ({HA_FENCE_FILE}); run `routerctl ha unfence`")
 
     if peer_reachable and peer_vrrp.get("available"):
         if not peer_vrrp.get("keepalived_active"):
@@ -1083,6 +1089,8 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
             fail("wan_health_pinned", "peer", "peer node WAN health check pinned VRRP priority to 1")
         if peer_vrrp.get("handover_pinned"):
             fail("handover_pinned", "peer", "peer node has an active planned handover hold")
+        if peer_vrrp.get("fenced"):
+            fail("fenced", "peer", f"peer node is fenced ({HA_FENCE_FILE}); run `routerctl ha unfence` there")
 
     if local_vrrp.get("available") and peer_reachable and peer_vrrp.get("available"):
         roles = [local_vrrp.get("role"), peer_vrrp.get("role")]
@@ -1487,6 +1495,10 @@ def format_ha_prometheus_metrics(data, peer_data=None, peer_reachable=None):
     lines.append("# TYPE router_ha_wan_pinned gauge")
     lines.append(f"router_ha_wan_pinned {1 if vrrp.get('wan_health_pinned') else 0}")
 
+    lines.append("# HELP router_ha_fenced 1 when the abort fence keeps this node out of the VRRP election.")
+    lines.append("# TYPE router_ha_fenced gauge")
+    lines.append(f"router_ha_fenced {1 if vrrp.get('fenced') else 0}")
+
     lines.append("# HELP router_ha_partition_guard_active 1 when split-brain partition guard is latched.")
     lines.append("# TYPE router_ha_partition_guard_active gauge")
     lines.append(f"router_ha_partition_guard_active {1 if vrrp.get('partition_guard_active') else 0}")
@@ -1671,11 +1683,44 @@ def cmd_ha_history(args):
     return 0
 
 
+def cmd_ha_fence(args, fence):
+    """Set or clear the abort fence (docs/router-ha-pair-guide.md#abort-fence)."""
+    import time
+
+    if fence:
+        os.makedirs(os.path.dirname(HA_FENCE_FILE), exist_ok=True)
+        with open(HA_FENCE_FILE, "w") as f:
+            f.write(f"fenced by routerctl at {int(time.time())}\n")
+        # The track script moves a running keepalived to FAULT within a second;
+        # the unit condition keeps it from starting until unfence.
+        message = "fenced: this node gives up MASTER and stays out of the election"
+    else:
+        try:
+            os.remove(HA_FENCE_FILE)
+        except FileNotFoundError:
+            pass
+        # WHY: keepalived does not start while fenced; start it now (no-op if running).
+        rc, _, err = run_cmd(["systemctl", "start", "keepalived.service"], timeout=30)
+        if rc != 0:
+            message = f"unfenced, but starting keepalived failed: {err.strip()}"
+            if args.json:
+                print(json.dumps({"ok": False, "fenced": False, "message": message}, indent=2))
+            else:
+                print(f"{RED}{message}{NC}", file=sys.stderr)
+            return 1
+        message = "unfenced: this node takes part in the election again"
+    payload = {"ok": True, "fenced": fence, "message": message}
+    print(json.dumps(payload, indent=2) if args.json else f"{GREEN}{message}{NC}")
+    return 0
+
+
 def cmd_ha(args):
     if getattr(args, "ha_action", None) == "handover":
         return cmd_ha_handover(args)
     if getattr(args, "ha_action", None) == "history":
         return cmd_ha_history(args)
+    if getattr(args, "ha_action", None) in ("fence", "unfence"):
+        return cmd_ha_fence(args, args.ha_action == "fence")
     if getattr(args, "pair", False):
         data = get_ha_pair_data(
             peer_url=getattr(args, "peer_url", None),
@@ -1727,6 +1772,8 @@ def cmd_ha(args):
         prio_str = f" prio={v['priority']}" if v.get("priority") is not None else ""
         print(f"  VRRP role:   {color}{v['role']}{NC}{prio_str}{pinned}")
         print(f"  keepalived:  {'active' if v['keepalived_active'] else RED + 'inactive' + NC}")
+        if v.get("fenced"):
+            print(f"  Fence:       {RED}fenced{NC} ({HA_FENCE_FILE}); `routerctl ha unfence` to rejoin")
     else:
         print(f"  VRRP:        unavailable: {v['reason']}")
     ct = data["conntrack"]
@@ -2018,9 +2065,14 @@ def build_parser():
     ha_parser.add_argument(
         "ha_action",
         nargs="?",
-        choices=["handover", "history"],
+        choices=["handover", "history", "fence", "unfence"],
         default=None,
-        help="Optional action: 'handover' performs a guarded planned handover; 'history' shows structured HA events",
+        help=(
+            "Optional action: 'handover' performs a guarded planned handover; "
+            "'history' shows structured HA events; "
+            "'fence' takes this node out of the election (persists across reboots); "
+            "'unfence' lets it rejoin"
+        ),
     )
     ha_parser.add_argument(
         "--limit",

@@ -113,6 +113,7 @@ in
             "HA_HANDOVER_UNTIL_FILE": state["files"]["handoverUntil"],
             "HA_HANDOVER_YIELD_FILE": state["files"]["handoverYieldUntil"],
             "HA_PARTITION_GUARD_FILE": state["files"]["partitionGuard"],
+            "HA_FENCE_FILE": state["fenceFile"],
             "HA_PAIR_CONFIG_FILE": state["pairConfigFile"],
             "HA_EVENT_SYSLOG_TAG": metrics_cfg["eventSyslogTag"],
         }
