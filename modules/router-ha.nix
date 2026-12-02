@@ -800,6 +800,42 @@ in
       };
     };
 
+    pairStatus = {
+      enable = mkOption {
+        type = types.bool;
+        default = cfg.unicastPeers != [ ] || cfg.conntrackSync.enable;
+        defaultText = literalExpression "config.services.router-ha.unicastPeers != [ ] || config.services.router-ha.conntrackSync.enable";
+        description = ''
+          Run a read-only HTTP status endpoint (`GET /v1/ha`) for `routerctl ha --pair --json`.
+          INVARIANT: Strictly read-only; never feeds VRRP election or exposes secrets.
+        '';
+      };
+
+      port = mkOption {
+        type = types.port;
+        default = 9198;
+        description = "TCP port for the peer-restricted HA status endpoint.";
+      };
+
+      interface = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Interface on which the peer reaches the status endpoint (defaults to conntrackSync.interface, else vrrpInterface).";
+      };
+
+      peerAddress = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Peer IP allowed to query the status endpoint (defaults to conntrackSync.peerAddress, else first unicastPeers entry).";
+      };
+
+      bindAddress = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Local address to bind the status endpoint to (defaults to 0.0.0.0 / ::, restricted by firewall to peerAddress).";
+      };
+    };
+
     garp =
       let
         garpOption =
@@ -1401,8 +1437,12 @@ in
         script = ''
           for delay in 5 10 15 30; do
             ${pkgs.coreutils}/bin/sleep "$delay"
-            ${pkgs.coreutils}/bin/timeout 10 ${cts.package}/bin/conntrackd -C ${conntrackdConf} -n \
-              || echo "router-ha: conntrackd -n failed" >&2
+            if ${pkgs.coreutils}/bin/timeout 10 ${cts.package}/bin/conntrackd -C ${conntrackdConf} -n; then
+              ${pkgs.coreutils}/bin/install -d -m 0755 ${escapeShellArg runtimeDir}
+              ${pkgs.coreutils}/bin/date +%s > ${escapeShellArg "${runtimeDir}/conntrack-last-sync"}
+            else
+              echo "router-ha: conntrackd -n failed" >&2
+            fi
           done
         '';
       };
@@ -1560,16 +1600,147 @@ in
         '';
     })
 
-    # Firewall integration
-    (if hasRouterFirewall then {
-      services.router-firewall = mkIf (config.services.router-firewall.enable or false) {
-        # VRRP is IP protocol 112 (multicast, or unicast with unicastPeers)
-        extraInputRules = ''
-          meta l4proto vrrp accept comment "Allow VRRP traffic"
-        '' + optionalString cts.enable ''
-          iifname "${cts.interface}" ip saddr ${cts.peerAddress} udp dport ${toString cts.port} accept comment "Allow conntrackd sync from the VRRP peer"
+    # Non-secret HA pair metadata for `routerctl ha --pair --json` (router-8gk).
+    (
+      let
+        ps = cfg.pairStatus;
+        effectivePeerAddr =
+          if ps.peerAddress != null then ps.peerAddress
+          else if cts.enable then cts.peerAddress
+          else if cfg.unicastPeers != [ ] then head cfg.unicastPeers
+          else null;
+        effectivePairIface =
+          if ps.interface != null then ps.interface
+          else if cts.enable then cts.interface
+          else cfg.vrrpInterface;
+        peerIsIpv6 = effectivePeerAddr != null && hasInfix ":" effectivePeerAddr;
+        bindAddr =
+          if ps.bindAddress != null then ps.bindAddress
+          else if cts.enable then cts.localAddress
+          else if cfg.unicastSrcIp != null then cfg.unicastSrcIp
+          else if peerIsIpv6 then "::1"
+          else "127.0.0.1";
+        routerctlPkg = pkgs.callPackage ../pkgs/router-diag { };
+        pairStatusServer = pkgs.writers.writePython3Bin "router-ha-pair-status" {
+          flakeIgnore = [ "E501" ];
+        } ''
+          import http.server
+          import os
+          import socket
+          import subprocess
+
+
+          class IPv6Server(http.server.ThreadingHTTPServer):
+              address_family = socket.AF_INET6
+
+
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path not in ("/v1/ha", "/v1/ha/"):
+                      self.send_response(404)
+                      self.end_headers()
+                      return
+                  res = subprocess.run(
+                      ["${routerctlPkg}/bin/routerctl", "ha", "--json"],
+                      capture_output=True,
+                      text=True,
+                      timeout=10,
+                      check=False,
+                  )
+                  body = (res.stdout if res.returncode == 0 else '{"available":false,"reason":"routerctl failed"}').encode()
+                  self.send_response(200 if res.returncode == 0 else 500)
+                  self.send_header("Content-Type", "application/json")
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+
+              def log_message(self, fmt, *args):
+                  return
+
+
+          bind = os.environ.get("PAIR_STATUS_BIND", "0.0.0.0")
+          port = int(os.environ.get("PAIR_STATUS_PORT", "9198"))
+          cls = IPv6Server if ":" in bind else http.server.ThreadingHTTPServer
+          cls((bind, port), Handler).serve_forever()
         '';
-      };
-    } else { })
+      in
+      mkMerge [
+        {
+          # SECURITY: Non-secret metadata only; never includes VRRP password or API tokens.
+          environment.etc."router-ha/pair.json".text = builtins.toJSON {
+            node_name = config.networking.hostName;
+            configured_role = cfg.role;
+            priority = cfg.priority;
+            vrrp_interface = cfg.vrrpInterface;
+            virtual_ip = cfg.virtualIp;
+            peer_address = effectivePeerAddr;
+            pair_status_port = ps.port;
+            conntrack_sync = {
+              enabled = cts.enable;
+              interface = if cts.enable then cts.interface else null;
+              local_address = if cts.enable then cts.localAddress else null;
+              peer_address = if cts.enable then cts.peerAddress else null;
+            };
+            kea_ha = {
+              enabled =
+                (config.services.router-kea.enable or false)
+                && (config.services.router-kea.dhcp4.ha.enable or false);
+            };
+            dns = {
+              enabled =
+                (config.services.router-technitium.enable or false)
+                && (config.services.router-technitium.zoneReplication.ha.enable or false);
+            };
+          };
+        }
+
+        (mkIf (ps.enable && effectivePeerAddr != null) {
+          # WHY: Read-only peer status endpoint for `routerctl ha --pair --json`
+          # (router-8gk). Allows routers without outbound SSH keys to inspect
+          # peer readiness before planned handover.
+          # INVARIANT: Never feeds VRRP election or modifies router state.
+          systemd.services.router-ha-pair-status = {
+            description = "Read-only HA pair status endpoint for routerctl ha --pair";
+            wantedBy = [ "multi-user.target" ];
+            after = [ "network.target" ];
+            environment = {
+              PAIR_STATUS_BIND = bindAddr;
+              PAIR_STATUS_PORT = toString ps.port;
+            };
+            serviceConfig = {
+              ExecStart = "${pairStatusServer}/bin/router-ha-pair-status";
+              Restart = "on-failure";
+              RestartSec = "3s";
+              NoNewPrivileges = true;
+              PrivateTmp = true;
+              ProtectSystem = "strict";
+              ProtectHome = true;
+            };
+          };
+
+          networking.firewall.extraInputRules = mkIf (
+            !(hasRouterFirewall && (config.services.router-firewall.enable or false))
+            && (config.networking.firewall.enable or false)
+            && (config.networking.nftables.enable or false)
+          ) ''
+            iifname "${effectivePairIface}" ${if peerIsIpv6 then "ip6" else "ip"} saddr ${effectivePeerAddr} tcp dport ${toString ps.port} accept comment "Allow HA pair status from VRRP peer"
+          '';
+        })
+
+        # Firewall integration
+        (if hasRouterFirewall then {
+          services.router-firewall = mkIf (config.services.router-firewall.enable or false) {
+            # VRRP is IP protocol 112 (multicast, or unicast with unicastPeers)
+            extraInputRules = ''
+              meta l4proto vrrp accept comment "Allow VRRP traffic"
+            '' + optionalString cts.enable ''
+              iifname "${cts.interface}" ip saddr ${cts.peerAddress} udp dport ${toString cts.port} accept comment "Allow conntrackd sync from the VRRP peer"
+            '' + optionalString (ps.enable && effectivePeerAddr != null) ''
+              iifname "${effectivePairIface}" ${if peerIsIpv6 then "ip6" else "ip"} saddr ${effectivePeerAddr} tcp dport ${toString ps.port} accept comment "Allow HA pair status from VRRP peer"
+            '';
+          };
+        } else { })
+      ]
+    )
   ]);
 }

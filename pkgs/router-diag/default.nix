@@ -16,6 +16,7 @@ let
         pkgs.gawk
         pkgs.ethtool
         pkgs.coreutils
+        pkgs.conntrack-tools
       ])
     ];
   } (builtins.readFile ./routerctl.py);
