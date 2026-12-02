@@ -141,21 +141,30 @@ let
     args:
     "${pkgs.coreutils}/bin/timeout 10 ${cts.package}/bin/conntrackd -C ${conntrackdConf} ${args} || echo \"router-ha: conntrackd ${args} failed\" >&2";
 
-  notifyMasterScript = writeCheckedShellScript "keepalived-master" ''
-    ${masterRoleScript}
-    # INVARIANT: present only while a promotion runs; the FIFO reader
-    # finishes an interrupted one (see notifyFifoReader).
-    ${pkgs.coreutils}/bin/touch ${escapeShellArg masterPendingFile}
-    ${optionalString cts.enable ''
-      # INVARIANT: commit the peer's flows into the kernel before the WAN
-      # comes up, so the first returning packets find their NAT entries.
-      # Only the commit runs first; the rest waits until the WAN is up.
-      ${conntrackdCtl "-c"}
-      # GOTCHA: a bulk resync of an nftables flowtable [OFFLOAD] TCP flow omits
-      # the TCP state, so conntrackd -c commits it as NONE. Linux nf_conntrack
-      # marks reply-direction ACKs on a NONE entry as INVALID before reverse-NAT,
-      # dropping the stream. Promote committed [ASSURED] NONE TCP entries to
-      # ESTABLISHED before the WAN comes up.
+  # GOTCHA: a bulk resync of an nftables flowtable [OFFLOAD] TCP flow omits the
+  # TCP state, so conntrackd -c commits it as NONE. Linux nf_conntrack marks
+  # reply-direction ACKs on a NONE entry as INVALID before reverse-NAT, dropping
+  # the stream. Bound both flow count and wall-clock time (~1-2 ms/flow; capped
+  # at 500 flows and 5 s hard timeout) so promotion never stalls WAN-up.
+  conntrackPromoteNoneScript = writeCheckedShellScript "router-ha-promote-none" ''
+    max_flows="''${ROUTER_HA_PROMOTE_MAX_FLOWS:-500}"
+    promoted=0
+    total=0
+    while read -r s d sp dp; do
+      [ -n "$s" ] || continue
+      total=$((total + 1))
+      if [ "$promoted" -ge "$max_flows" ]; then
+        continue
+      fi
+      fam_arg="-f ipv4"
+      case "$s" in
+        *:*) fam_arg="-f ipv6" ;;
+      esac
+      # shellcheck disable=SC2086
+      if ${cts.package}/bin/conntrack -U $fam_arg -p tcp -s "$s" -d "$d" --sport "$sp" --dport "$dp" --state ESTABLISHED >/dev/null 2>&1; then
+        promoted=$((promoted + 1))
+      fi
+    done < <(
       ${cts.package}/bin/conntrack -L -p tcp 2>/dev/null \
         | ${pkgs.gawk}/bin/awk '/ NONE / && /\[ASSURED\]/ {
             src=""; dst=""; sport=""; dport="";
@@ -166,10 +175,29 @@ let
               else if (!dport && $i ~ /^dport=/) dport=substr($i, 7);
             }
             if (src && dst && sport && dport) print src, dst, sport, dport;
-          }' \
-        | while read -r s d sp dp; do
-            ${cts.package}/bin/conntrack -U -p tcp -s "$s" -d "$d" --sport "$sp" --dport "$dp" --state ESTABLISHED >/dev/null 2>&1 || true
-          done
+          }'
+    )
+    if [ "$total" -gt 0 ]; then
+      if [ "$total" -gt "$max_flows" ]; then
+        echo "router-ha: promoted $promoted/$total committed NONE TCP flows to ESTABLISHED (capped at $max_flows)" >&2
+      else
+        echo "router-ha: promoted $promoted/$total committed NONE TCP flows to ESTABLISHED"
+      fi
+    fi
+  '';
+
+  notifyMasterScript = writeCheckedShellScript "keepalived-master" ''
+    ${masterRoleScript}
+    # INVARIANT: present only while a promotion runs; the FIFO reader
+    # finishes an interrupted one (see notifyFifoReader).
+    ${pkgs.coreutils}/bin/touch ${escapeShellArg masterPendingFile}
+    ${optionalString cts.enable ''
+      # INVARIANT: commit the peer's flows into the kernel before the WAN
+      # comes up, so the first returning packets find their NAT entries.
+      # Only the commit runs first; the rest waits until the WAN is up.
+      ${conntrackdCtl "-c"}
+      ${pkgs.coreutils}/bin/timeout 5 ${conntrackPromoteNoneScript} \
+        || echo "router-ha: conntrack NONE->ESTABLISHED promotion timed out (5s budget)" >&2
     ''}
     ${optionalString cfg.wan.enable ''
       echo "Transitioning to MASTER: Bringing up WAN ${cfg.wan.interface}..."
