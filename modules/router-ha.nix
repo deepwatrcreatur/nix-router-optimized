@@ -7,11 +7,12 @@ let
   # WHY: these scripts run as root in every VRRP transition; shellcheck them
   # at build time (modules/lib/shell.nix).
   inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
-  runtimeDir = "/run/router-ha";
-  masterPendingFile = "${runtimeDir}/master-pending";
-  roleStateFile = "${runtimeDir}/role";
+  haState = import ./lib/ha-state.nix;
+  runtimeDir = haState.runtimeDir;
+  masterPendingFile = haState.files.masterPending;
+  roleStateFile = haState.files.role;
   # Created by keepalived; read by notifyFifoReader.
-  notifyFifo = "${runtimeDir}/notify.fifo";
+  notifyFifo = haState.files.notifyFifo;
   hasRouterFirewall = hasAttrByPath [ "services" "router-firewall" "enable" ] options;
   hasRouterBgp = hasAttrByPath [ "services" "router-bgp" "enable" ] options;
   hasRouterNdpProxy = hasAttrByPath [ "services" "router-ndp-proxy" "enable" ] options;
@@ -478,8 +479,6 @@ let
   );
 
   hasRouterNetworking = hasAttrByPath [ "services" "router-networking" "enable" ] options;
-  # INVARIANT: mirrors router-networking's "10-router-wan-<name>" naming and
-  # its effectiveWans = { primary = wan; } // wans.
   autoWanNetwork =
     if hasRouterNetworking && config.services.router-networking.enable then
       let
@@ -488,7 +487,7 @@ let
           { primary = rn.wan; } // rn.wans
         );
       in
-      if matching != { } then "10-router-wan-${head (attrNames matching)}" else null
+      if matching != { } then rn.networkNames.wan.${head (attrNames matching)} else null
     else
       null;
 
@@ -514,13 +513,13 @@ let
       else
         null;
 
-  # INVARIANT: mirrors router-networking's "20-router-<name>" naming.
   autoVrrpNetwork =
     if hasRouterNetworking && config.services.router-networking.enable then
       let
-        matching = filterAttrs (_: iface: iface.device == cfg.vrrpInterface) config.services.router-networking.routedInterfaces;
+        rn = config.services.router-networking;
+        matching = filterAttrs (_: iface: iface.device == cfg.vrrpInterface) rn.routedInterfaces;
       in
-      if matching != { } then "20-router-${head (attrNames matching)}" else null
+      if matching != { } then rn.networkNames.routed.${head (attrNames matching)} else null
     else
       null;
   vrrpNet = if cfg.vrrpNetwork == null then { } else config.systemd.network.networks.${cfg.vrrpNetwork} or { };
@@ -557,11 +556,13 @@ let
   '';
   raOwner = ra.mode == "vrrp-owner";
   raOwnerUnit = "router-ha-ra-owner.service";
-  # INVARIANT: mirrors router-networking's "20-router-<name>" naming.
   autoRaNetworks =
     if hasRouterNetworking && config.services.router-networking.enable then
-      mapAttrsToList (name: _: "20-router-${name}") (
-        filterAttrs (_: iface: iface.ipv6SendRA) config.services.router-networking.routedInterfaces
+      let
+        rn = config.services.router-networking;
+      in
+      mapAttrsToList (name: _: rn.networkNames.routed.${name}) (
+        filterAttrs (_: iface: iface.ipv6SendRA) rn.routedInterfaces
       )
     else
       [ ];
