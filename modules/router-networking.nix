@@ -698,6 +698,38 @@ in
       default = { };
       description = "Routed downstream interfaces that should receive IPv6 prefix delegation and router advertisements.";
     };
+
+    networkNames = mkOption {
+      type = types.submodule {
+        options = {
+          wan = mkOption {
+            type = types.attrsOf types.str;
+            readOnly = true;
+            description = "Generated systemd.network.networks keys for networkd-managed WANs, keyed by WAN name.";
+          };
+          routed = mkOption {
+            type = types.attrsOf types.str;
+            readOnly = true;
+            description = "Generated systemd.network.networks keys for routed interfaces, keyed by interface name.";
+          };
+        };
+      };
+      default =
+        if cfg.enable then
+          {
+            wan = mapAttrs (name: _: "10-router-wan-${name}") (
+              filterAttrs (_name: wanCfg: wanCfg.manageWithNetworkd) effectiveWans
+            );
+            routed = mapAttrs (name: _: "20-router-${name}") cfg.routedInterfaces;
+          }
+        else
+          {
+            wan = { };
+            routed = { };
+          };
+      readOnly = true;
+      description = "Generated systemd.network.networks unit names exported for cross-module consumers such as router-ha.";
+    };
   };
 
   config = mkIf cfg.enable {

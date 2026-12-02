@@ -185,6 +185,9 @@ let
     inherit pkgs;
   };
 
+  haStateAndNetworkNamesChecks = import ./ha-state-and-network-names.nix {
+    inherit self lib pkgs nixpkgs system;
+  };
   routerOptimizationsChecks = import ./router-optimizations.nix {
     inherit self lib eval;
   };
@@ -462,6 +465,7 @@ in
 // routerHaPairReadinessChecks
 // routerHaHandoverChecks
 // routerctlUnitChecks
+// haStateAndNetworkNamesChecks
 // routerNdppdChecks
 // routerOptimizationsChecks
 // routerAssertionsChecks
