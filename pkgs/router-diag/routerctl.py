@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+from typing import Any
 
 # ANSI Colors
 RED = "\033[0;31m"
@@ -45,7 +46,7 @@ def run_cmd(cmd, timeout=5):
 
 
 def get_interfaces_data():
-    data = {"interfaces": [], "offload_status": None}
+    data: dict[str, Any] = {"interfaces": [], "offload_status": None}
 
     # Fetch brief addresses
     rc, out, _ = run_cmd(["ip", "-brief", "addr", "show"])
@@ -170,7 +171,7 @@ def cmd_health(args):
 
 
 def get_vpn_data():
-    vpn_data = {
+    vpn_data: dict[str, dict[str, Any]] = {
         "wireguard": {"active": False, "interfaces": [], "output": ""},
         "tailscale": {"active": False, "status": "not running", "output": ""}
     }
@@ -197,7 +198,7 @@ def get_vpn_data():
 
 
 def get_firewall_summary():
-    data = {
+    data: dict[str, Any] = {
         "nftables_available": False,
         "tables": [],
         "active_counters": [],
@@ -450,8 +451,8 @@ def cmd_status(args):
 
 
 def cmd_diagnostics(args):
-    conntrack_count = "unknown"
-    conntrack_max = "unknown"
+    conntrack_count: int | str = "unknown"
+    conntrack_max: int | str = "unknown"
     if os.path.exists("/proc/sys/net/netfilter/nf_conntrack_count"):
         try:
             with open("/proc/sys/net/netfilter/nf_conntrack_count") as f:
@@ -475,7 +476,7 @@ def cmd_diagnostics(args):
             except Exception:
                 sysctls[sc] = "error"
 
-    data = {
+    data: dict[str, Any] = {
         "conntrack": {
             "count": conntrack_count,
             "max": conntrack_max,
@@ -971,7 +972,7 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
                     backup_label, backup_ct, master_ct = "peer", peer_ct, local_ct
                 else:
                     backup_label, backup_ct, master_ct = None, None, None
-                if backup_ct is not None:
+                if backup_ct is not None and master_ct is not None:
                     ext_entries = backup_ct.get("external_cache_entries") or 0
                     pkts_recv = backup_ct.get("packets_recv") or 0
                     master_int = master_ct.get("internal_cache_entries") or 0
@@ -1401,7 +1402,7 @@ def get_leases_data():
     import time
 
     now = int(time.time())
-    base = {"schema_version": SCHEMA_VERSION}
+    base: dict[str, Any] = {"schema_version": SCHEMA_VERSION}
     if not unit_active("kea-dhcp4-server.service"):
         base.update(unavailable("kea-dhcp4-server is not running (Kea not enabled or stopped)", source=None, leases=[]))
         return base
@@ -1463,7 +1464,7 @@ def get_dns_data():
     import urllib.parse
     import urllib.request
 
-    base = {"schema_version": SCHEMA_VERSION}
+    base: dict[str, Any] = {"schema_version": SCHEMA_VERSION}
     if not unit_active("technitium-dns-server.service"):
         base.update(unavailable("technitium-dns-server is not running (Technitium not enabled or stopped)", zones=[]))
         return base
@@ -1523,8 +1524,8 @@ def cmd_dns(args):
 
 
 def get_routes_data():
-    data = {"schema_version": SCHEMA_VERSION}
-    kernel = {"available": True, "reason": None}
+    data: dict[str, Any] = {"schema_version": SCHEMA_VERSION}
+    kernel: dict[str, Any] = {"available": True, "reason": None}
     for family, flag in (("ipv4", "-4"), ("ipv6", "-6")):
         rc, out, err = run_cmd(["ip", "-j", flag, "route", "show", "table", "main"])
         if rc != 0:
@@ -1540,7 +1541,7 @@ def get_routes_data():
     if not unit_active("frr.service"):
         data["frr"] = unavailable("frr is not running (FRR not enabled or stopped)")
     else:
-        frr = {"available": True, "reason": None}
+        frr: dict[str, Any] = {"available": True, "reason": None}
         for family, cmd in (("ipv4", "show ip route json"), ("ipv6", "show ipv6 route json")):
             rc, out, err = run_cmd(["vtysh", "-c", cmd])
             if rc != 0:

@@ -181,6 +181,10 @@ let
     inherit self lib eval pkgs;
   };
 
+  routerctlUnitChecks = import ./routerctl-unit.nix {
+    inherit pkgs;
+  };
+
   routerOptimizationsChecks = import ./router-optimizations.nix {
     inherit self lib eval;
   };
@@ -457,6 +461,7 @@ in
 // routerHaLabChecks
 // routerHaPairReadinessChecks
 // routerHaHandoverChecks
+// routerctlUnitChecks
 // routerNdppdChecks
 // routerOptimizationsChecks
 // routerAssertionsChecks
