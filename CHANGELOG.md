@@ -8,6 +8,17 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ## Unreleased
 
+### Added
+
+- `services.router-ha.masterOnlyUnits`: consumer units that run on the VRRP
+  MASTER only. router-ha starts and stops them on transitions, as with
+  `singleActiveUnits`, and also removes them from boot, so a node booting as
+  BACKUP never starts them. Evaluation fails for a unit no module defines.
+  Checks: `router-ha-master-only-units-eval`,
+  `router-ha-master-only-undefined-unit-fails-eval`,
+  `router-ha-master-only-target-fails-eval`, and `vm-router-ha-pair`, whose
+  stand-in unit now uses it (bead `router-4gf`).
+
 ### Internal
 
 - New `modules/lib/shell.nix`: `writeCheckedShellScript` builds the same file

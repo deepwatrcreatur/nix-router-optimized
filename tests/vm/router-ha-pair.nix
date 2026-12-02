@@ -64,12 +64,14 @@ let
 
       services.router-ha = {
         inherit preemptDelay peerWaitSec;
-        singleActiveUnits = [ "ha-owned.service" ];
+        masterOnlyUnits = [ "ha-owned.service" ];
       };
-      # Stands in for a service only the active router may run (inadyn, a
-      # DDNS updater). router-ha alone starts and stops it.
+      # Stands in for a consumer service only the MASTER may run (Pangolin).
+      # Its module starts it at boot; masterOnlyUnits removes that, so
+      # router-ha alone starts and stops it.
       systemd.services.ha-owned = {
-        description = "Single-active stand-in for the router HA test";
+        description = "MASTER-only stand-in for the router HA test";
+        wantedBy = [ "multi-user.target" ];
         serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
       };
     };
@@ -213,6 +215,14 @@ mkRouterTest {
     def assert_delayed_failback(new_master, old_master):
         """The recovered higher-priority node waits preemptDelay as BACKUP."""
         wait_role(old_master, "backup")
+        # GOTCHA: at boot router-ha-seed-role writes "backup" before keepalived
+        # starts (peer-wait can hold it 15 s), so wait for the role keepalived
+        # itself wrote; measuring from the seed left no preemptDelay to observe.
+        old_master.wait_until_succeeds(
+            "test $(stat -c %Y /run/router-ha/role) -ge "
+            "$(date -d \"$(systemctl show -P ExecMainStartTimestamp keepalived.service)\" +%s)",
+            timeout=60,
+        )
         hold = PREEMPT_DELAY - seconds_since_backup(old_master) - 2
         assert hold > 2, f"too little of preemptDelay left to observe ({hold:.1f} s)"
         end = time.monotonic() + hold
@@ -309,6 +319,10 @@ mkRouterTest {
         router1.wait_for_unit("multi-user.target")
         # INVARIANT: ActivationPolicy=manual keeps the WAN down through boot.
         assert not wan_up(router1), "router1 raised its WAN while booting"
+        # INVARIANT: masterOnlyUnits took ha-owned out of boot, so a node
+        # booting as BACKUP never started it, not even briefly.
+        entered = router1.succeed("systemctl show -P ActiveEnterTimestampMonotonic ha-owned.service").strip()
+        assert entered == "0", f"router1 started ha-owned while booting as BACKUP ({entered})"
         keepalived_running(router1)
         assert_delayed_failback(router2, router1)
 

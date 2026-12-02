@@ -107,6 +107,25 @@ let
     }
   ];
 
+  # A consumer unit of each type that masterOnlyUnits accepts, all started at
+  # boot as their modules would.
+  masterOnlyFixture = { pkgs, ... }: {
+    systemd.services.ha-owned = {
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+    };
+    systemd.sockets.ha-owned = {
+      wantedBy = [ "sockets.target" ];
+      listenStreams = [ "/run/ha-owned.sock" ];
+    };
+    systemd.timers.ha-owned-refresh = {
+      wantedBy = [ "timers.target" ];
+      timerConfig.OnCalendar = "hourly";
+    };
+    systemd.services.ha-owned-refresh.script = "true";
+  };
+  masterOnly = units: pair { ha = raOwner // { masterOnlyUnits = units; }; } ++ [ masterOnlyFixture ];
+
   check = name: modules: assertions: eval.mkNixosEvalCheck name (modules ++ [ ({ config, ... }: { assertions = assertions config; }) ]);
 in
 {
@@ -481,4 +500,43 @@ in
       serverAddress = "127.0.0.1";
     };
   });
+
+  router-ha-master-only-units-eval =
+    check "router-ha-master-only-units"
+      (masterOnly [
+        "ha-owned.service"
+        "ha-owned.socket"
+        "ha-owned-refresh.timer"
+      ])
+      (config: [
+        {
+          assertion =
+            config.systemd.services.ha-owned.wantedBy == [ ]
+            && config.systemd.sockets.ha-owned.wantedBy == [ ]
+            && config.systemd.timers.ha-owned-refresh.wantedBy == [ ];
+          message = "masterOnlyUnits must remove each unit from boot.";
+        }
+        {
+          assertion = lib.all (u: lib.elem u config.services.router-ha.singleActiveUnits) [
+            "ha-owned.service"
+            "ha-owned.socket"
+            "ha-owned-refresh.timer"
+          ];
+          message = "masterOnlyUnits must hand each unit to router-ha's start/stop on transitions.";
+        }
+        {
+          # Only the listed unit: its timer's service keeps its own wiring.
+          assertion = !(config.systemd.services ? ha-owned-refresh) || config.systemd.services.ha-owned-refresh.wantedBy == [ ];
+          message = "masterOnlyUnits must not touch units it does not list.";
+        }
+      ]);
+
+  # GOTCHA: an override alone would create a bare unit file.
+  router-ha-master-only-undefined-unit-fails-eval = eval.mkNixosEvalFailureCheck "router-ha-master-only-undefined-unit" (
+    masterOnly [ "not-defined.service" ]
+  );
+
+  router-ha-master-only-target-fails-eval = eval.mkNixosEvalFailureCheck "router-ha-master-only-target" (
+    masterOnly [ "multi-user.target" ]
+  );
 }

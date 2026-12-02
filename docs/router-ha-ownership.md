@@ -35,10 +35,30 @@ keeps `bgpd` running on both nodes and shuts its neighbours down instead.
 | BGP | `services.router-bgp.ha.singleActiveOwner` | required |
 | NDP proxy | `services.router-ndp-proxy.ha.singleActiveOwner` | required |
 
-`services.router-ha.singleActiveUnits` stays for consumer units that have no
-typed option. router-ha starts the listed units on promotion and stops them
-on backup or fault. It does not take them out of boot; do that yourself
-(`wantedBy = lib.mkForce [ ];`).
+For consumer units that have no typed option, list them in
+`services.router-ha.masterOnlyUnits` (`.service`, `.socket`, `.timer` or
+`.path`). router-ha starts them on promotion, stops them on backup or fault,
+and removes them from boot (`wantedBy` and `requiredBy`), so a node that
+boots as BACKUP never starts them. Evaluation fails if a listed unit is not
+defined by some module: the boot override alone would create a bare unit
+file that systemd rejects. A unit that another unit pulls in through
+`Wants=`, `Requires=` or `Upholds=` still starts with it; remove those links
+as well.
+
+```nix
+services.router-ha.masterOnlyUnits = [
+  "pangolin.service"
+  "gerbil.service"
+  # Two mDNS reflectors on one LAN reflect each other's traffic.
+  "avahi-daemon.socket"
+  "avahi-daemon.service"
+];
+```
+
+`services.router-ha.singleActiveUnits` remains the lower-level form: it
+starts and stops the units on transitions but leaves boot alone, for units
+that must also start at boot (`wantedBy = lib.mkForce [ ];` is then yours to
+decide). Typed owners and `masterOnlyUnits` add to it.
 
 ### IPv6 Router Advertisements
 
