@@ -173,6 +173,10 @@ in
         finally:
             mod.get_ha_pair_data = orig_get_pair
 
+    # 4. run_cmd enforces timeout and returns rc=124
+    rc_t, _, err_t = mod.run_cmd([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.1)
+    assert rc_t == 124 and "timed out" in err_t, (rc_t, err_t)
+
     print("router-ha-handover unit tests passed")
     EOF
     touch "$out"

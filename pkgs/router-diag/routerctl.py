@@ -21,17 +21,20 @@ BOLD = "\033[1m"
 NC = "\033[0m"
 
 
-def run_cmd(cmd):
-    """Run an external command and return (rc, stdout, stderr)."""
+def run_cmd(cmd, timeout=5):
+    """Run an external command with a bounded timeout and return (rc, stdout, stderr)."""
     try:
         res = subprocess.run(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            timeout=timeout,
             check=False,
         )
         return res.returncode, res.stdout, res.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", f"Command timed out after {timeout}s: {cmd[0]}"
     except FileNotFoundError:
         return 127, "", f"Command not found: {cmd[0]}"
     except Exception as e:
@@ -861,7 +864,7 @@ def get_ha_data():
     }
 
 
-def fetch_peer_ha(peer_url=None, peer_file=None, timeout=3.0):
+def fetch_peer_ha(peer_url=None, peer_file=None, timeout=3.0, fresh=False):
     """Fetch the peer node's `routerctl ha --json` snapshot."""
     import urllib.request
 
@@ -884,6 +887,9 @@ def fetch_peer_ha(peer_url=None, peer_file=None, timeout=3.0):
             return False, unavailable("no peer_address configured in /etc/router-ha/pair.json")
         host_part = f"[{peer_addr}]" if ":" in peer_addr else peer_addr
         peer_url = f"http://{host_part}:{port}/v1/ha"
+
+    if fresh and "?" not in peer_url:
+        peer_url = f"{peer_url}?fresh=1"
 
     try:
         with urllib.request.urlopen(peer_url, timeout=timeout) as r:
@@ -1059,9 +1065,9 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
     }
 
 
-def get_ha_pair_data(peer_url=None, peer_file=None, conntrack_max_age=DEFAULT_CONNTRACK_MAX_AGE):
+def get_ha_pair_data(peer_url=None, peer_file=None, conntrack_max_age=DEFAULT_CONNTRACK_MAX_AGE, fresh=False):
     local = get_ha_data()
-    peer_reachable, peer = fetch_peer_ha(peer_url=peer_url, peer_file=peer_file)
+    peer_reachable, peer = fetch_peer_ha(peer_url=peer_url, peer_file=peer_file, fresh=fresh)
     return evaluate_pair_readiness(
         local,
         peer,
@@ -1118,6 +1124,7 @@ def peer_wan_ready(peer, expect_v6=False, expect_wan=False):
 
 
 def cmd_ha_handover(args):
+    import fcntl
     import time
 
     def emit(payload, rc):
@@ -1132,6 +1139,21 @@ def cmd_ha_handover(args):
                     print(f"  - {r}", file=sys.stderr)
         return rc
 
+    lock_dir = os.path.dirname(HA_HANDOVER_UNTIL_FILE) or "/run/router-ha"
+    os.makedirs(lock_dir, exist_ok=True)
+    lock_path = os.path.join(lock_dir, "handover.lock")
+    lock_fd = open(lock_path, "w")
+    try:
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+        return _cmd_ha_handover_locked(args, emit, time)
+    finally:
+        try:
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+        finally:
+            lock_fd.close()
+
+
+def _cmd_ha_handover_locked(args, emit, time):
     if getattr(args, "cancel", False):
         clear_handover_files()
         return emit(
@@ -1157,6 +1179,7 @@ def cmd_ha_handover(args):
         peer_url=peer_url,
         peer_file=peer_file,
         conntrack_max_age=conntrack_max_age,
+        fresh=True,
     )
     local_vrrp = (readiness.get("local") or {}).get("vrrp") or {}
     if not local_vrrp.get("available") or local_vrrp.get("role") != "master":
@@ -1207,48 +1230,61 @@ def cmd_ha_handover(args):
     now = int(time.time())
     hold_until = now + hold_seconds
     yield_until = now + 3
-    write_atomic(HA_HANDOVER_UNTIL_FILE, f"{hold_until}\n")
-    write_atomic(HA_HANDOVER_YIELD_FILE, f"{yield_until}\n")
+    try:
+        write_atomic(HA_HANDOVER_UNTIL_FILE, f"{hold_until}\n")
+        write_atomic(HA_HANDOVER_YIELD_FILE, f"{yield_until}\n")
 
-    # 3. Wait for local -> BACKUP, peer -> MASTER, and peer WAN lease/forwarding.
-    deadline = time.time() + timeout_sec
-    last_reason = "timed out waiting for peer takeover"
-    peer_node = (readiness.get("peer") or {}).get("node")
-    while time.time() < deadline:
-        local_now = get_ha_data()
-        peer_ok, peer_now = fetch_peer_ha(peer_url=peer_url, peer_file=peer_file)
-        lv = local_now.get("vrrp") or {}
-        pv = (peer_now.get("vrrp") or {}) if peer_ok else {}
+        # 3. Wait for local -> BACKUP, peer -> MASTER, and peer WAN lease/forwarding.
+        deadline = time.monotonic() + timeout_sec
+        last_reason = "timed out waiting for peer takeover"
+        peer_node = (readiness.get("peer") or {}).get("node")
+        while time.monotonic() < deadline:
+            local_now = get_ha_data()
+            peer_ok, peer_now = fetch_peer_ha(peer_url=peer_url, peer_file=peer_file)
+            lv = local_now.get("vrrp") or {}
+            pv = (peer_now.get("vrrp") or {}) if peer_ok else {}
 
-        if not lv.get("keepalived_active"):
-            last_reason = "local keepalived became inactive during handover"
-        elif lv.get("role") != "backup":
-            last_reason = f"local role is still {lv.get('role')}"
-        elif not peer_ok:
-            last_reason = peer_now.get("reason") or "peer unreachable during handover"
-        elif pv.get("role") != "master":
-            last_reason = f"peer role is still {pv.get('role')}"
-        else:
-            wan_ok, wan_err = peer_wan_ready(peer_now, expect_v6=expect_v6, expect_wan=expect_wan)
-            if wan_ok:
-                peer_node = peer_now.get("node") or peer_node
-                return emit(
-                    {
-                        "schema_version": SCHEMA_VERSION,
-                        "ok": True,
-                        "action": "handover",
-                        "handed_over_to": peer_node,
-                        "hold_seconds": hold_seconds,
-                        "hold_until": hold_until,
-                        "keepalived_active": True,
-                        "message": f"handed over to {peer_node}; preemption suppressed for {hold_seconds}s",
-                        "local": local_now,
-                        "peer": peer_now,
-                    },
-                    0,
-                )
-            last_reason = wan_err or "peer WAN not ready"
-        time.sleep(1.0)
+            if not lv.get("keepalived_active"):
+                last_reason = "local keepalived became inactive during handover"
+            elif lv.get("role") != "backup":
+                last_reason = f"local role is still {lv.get('role')}"
+            elif not peer_ok:
+                last_reason = peer_now.get("reason") or "peer unreachable during handover"
+            elif pv.get("role") != "master":
+                last_reason = f"peer role is still {pv.get('role')}"
+            else:
+                wan_ok, wan_err = peer_wan_ready(peer_now, expect_v6=expect_v6, expect_wan=expect_wan)
+                if wan_ok:
+                    peer_node = peer_now.get("node") or peer_node
+                    return emit(
+                        {
+                            "schema_version": SCHEMA_VERSION,
+                            "ok": True,
+                            "action": "handover",
+                            "handed_over_to": peer_node,
+                            "hold_seconds": hold_seconds,
+                            "hold_until": hold_until,
+                            "keepalived_active": True,
+                            "message": f"handed over to {peer_node}; preemption suppressed for {hold_seconds}s",
+                            "local": local_now,
+                            "peer": peer_now,
+                        },
+                        0,
+                    )
+                last_reason = wan_err or "peer WAN not ready"
+            time.sleep(1.0)
+    except Exception as exc:
+        clear_handover_files()
+        return emit(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "ok": False,
+                "action": "handover",
+                "reasons": ["handover_error"],
+                "message": f"handover aborted and hold was cleared: {exc}",
+            },
+            1,
+        )
 
     # Verification failed: clear handover files so local node can recover cleanly.
     clear_handover_files()

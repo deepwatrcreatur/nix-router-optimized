@@ -50,8 +50,10 @@ let
     writeCheckedShellScript "router-ha-mark-${role}" ''
       set -euo pipefail
       ${pkgs.coreutils}/bin/install -d -m 0755 ${escapeShellArg runtimeDir}
-      ${pkgs.coreutils}/bin/printf '%s\n' ${escapeShellArg role} > ${escapeShellArg roleStateFile}
-      ${pkgs.coreutils}/bin/chmod 0644 ${escapeShellArg roleStateFile}
+      tmp="${roleStateFile}.tmp.$$"
+      ${pkgs.coreutils}/bin/printf '%s\n' ${escapeShellArg role} > "$tmp"
+      ${pkgs.coreutils}/bin/chmod 0644 "$tmp"
+      ${pkgs.coreutils}/bin/mv -f "$tmp" ${escapeShellArg roleStateFile}
     '';
 
   masterRoleScript = writeRoleState "master";
@@ -1704,35 +1706,99 @@ in
           else if cfg.unicastSrcIp != null then cfg.unicastSrcIp
           else if peerIsIpv6 then "::1"
           else "127.0.0.1";
-        routerctlPkg = pkgs.callPackage ../pkgs/router-diag { };
         pairStatusServer = pkgs.writers.writePython3Bin "router-ha-pair-status" {
           flakeIgnore = [ "E501" ];
         } ''
           import http.server
+          import importlib.util
+          import ipaddress
+          import json
           import os
           import socket
-          import subprocess
+          import threading
+          import time
+
+
+          def load_routerctl(path):
+              spec = importlib.util.spec_from_file_location("routerctl", path)
+              mod = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(mod)
+              return mod
+
+
+          ROUTERCTL = load_routerctl("${../pkgs/router-diag/routerctl.py}")
+          CACHE_TTL = float(os.environ.get("PAIR_STATUS_CACHE_TTL", "1.5"))
+          ALLOWED_PEERS = set()
+          for raw in os.environ.get("PAIR_STATUS_ALLOWED_PEERS", "").split(","):
+              raw = raw.strip()
+              if raw:
+                  try:
+                      ALLOWED_PEERS.add(ipaddress.ip_address(raw))
+                  except ValueError:
+                      pass
+
+          _cache_lock = threading.Lock()
+          _cache_ts = 0.0
+          _cache_body = None
+
+
+          def get_cached_ha_json(fresh=False):
+              global _cache_ts, _cache_body
+              now = time.monotonic()
+              with _cache_lock:
+                  if not fresh and _cache_body is not None and (now - _cache_ts) < CACHE_TTL:
+                      return 200, _cache_body
+                  try:
+                      data = ROUTERCTL.get_ha_data()
+                      body = json.dumps(data).encode("utf-8")
+                      _cache_body = body
+                      _cache_ts = time.monotonic()
+                      return 200, body
+                  except Exception as exc:
+                      err = json.dumps({"available": False, "reason": f"collector error: {exc}"}).encode("utf-8")
+                      return 500, err
+
+
+          class IPv4Server(http.server.ThreadingHTTPServer):
+              allow_reuse_address = True
+              request_queue_size = 32
 
 
           class IPv6Server(http.server.ThreadingHTTPServer):
               address_family = socket.AF_INET6
+              allow_reuse_address = True
+              request_queue_size = 32
 
 
           class Handler(http.server.BaseHTTPRequestHandler):
+              def _peer_allowed(self):
+                  if not ALLOWED_PEERS:
+                      return True
+                  try:
+                      addr = ipaddress.ip_address(self.client_address[0])
+                      if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+                          addr = addr.ipv4_mapped
+                      return addr in ALLOWED_PEERS
+                  except ValueError:
+                      return False
+
               def do_GET(self):
-                  if self.path not in ("/v1/ha", "/v1/ha/"):
+                  if not self._peer_allowed():
+                      body = b'{"available":false,"reason":"forbidden peer address"}'
+                      self.send_response(403)
+                      self.send_header("Content-Type", "application/json")
+                      self.send_header("Content-Length", str(len(body)))
+                      self.end_headers()
+                      self.wfile.write(body)
+                      return
+                  path, _, query = self.path.partition("?")
+                  if path not in ("/v1/ha", "/v1/ha/"):
                       self.send_response(404)
                       self.end_headers()
                       return
-                  res = subprocess.run(
-                      ["${routerctlPkg}/bin/routerctl", "ha", "--json"],
-                      capture_output=True,
-                      text=True,
-                      timeout=10,
-                      check=False,
-                  )
-                  body = (res.stdout if res.returncode == 0 else '{"available":false,"reason":"routerctl failed"}').encode()
-                  self.send_response(200 if res.returncode == 0 else 500)
+                  fresh = "fresh=1" in query.split("&")
+                  status, body = get_cached_ha_json(fresh=fresh)
+                  self.send_response(status)
                   self.send_header("Content-Type", "application/json")
                   self.send_header("Content-Length", str(len(body)))
                   self.end_headers()
@@ -1742,9 +1808,9 @@ in
                   return
 
 
-          bind = os.environ.get("PAIR_STATUS_BIND", "0.0.0.0")
+          bind = os.environ.get("PAIR_STATUS_BIND", "127.0.0.1")
           port = int(os.environ.get("PAIR_STATUS_PORT", "9198"))
-          cls = IPv6Server if ":" in bind else http.server.ThreadingHTTPServer
+          cls = IPv6Server if ":" in bind else IPv4Server
           cls((bind, port), Handler).serve_forever()
         '';
       in
@@ -1787,13 +1853,26 @@ in
           # (router-8gk). Allows routers without outbound SSH keys to inspect
           # peer readiness before planned handover.
           # INVARIANT: Never feeds VRRP election or modifies router state.
+          warnings = optional (bindAddr == "127.0.0.1" || bindAddr == "::1")
+            "services.router-ha.pairStatus is enabled, but bindAddress fell back to loopback (${bindAddr}); set pairStatus.bindAddress, conntrackSync, or unicastSrcIp so the peer can reach it.";
+
           systemd.services.router-ha-pair-status = {
             description = "Read-only HA pair status endpoint for routerctl ha --pair";
             wantedBy = [ "multi-user.target" ];
             after = [ "network.target" ];
+            path = [
+              pkgs.coreutils
+              pkgs.iproute2
+              pkgs.systemd
+            ] ++ optional cts.enable cts.package;
             environment = {
               PAIR_STATUS_BIND = bindAddr;
               PAIR_STATUS_PORT = toString ps.port;
+              PAIR_STATUS_ALLOWED_PEERS = concatStringsSep "," [
+                effectivePeerAddr
+                "127.0.0.1"
+                "::1"
+              ];
             };
             serviceConfig = {
               ExecStart = "${pairStatusServer}/bin/router-ha-pair-status";
@@ -1803,6 +1882,10 @@ in
               PrivateTmp = true;
               ProtectSystem = "strict";
               ProtectHome = true;
+              TasksMax = 32;
+              MemoryMax = "128M";
+              # WHY: in-process routerctl calls `ip` (AF_NETLINK), Kea/systemd sockets (AF_UNIX), and HTTP (AF_INET/AF_INET6).
+              RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK" ];
             };
           };
 

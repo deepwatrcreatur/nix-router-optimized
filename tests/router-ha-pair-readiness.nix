@@ -57,8 +57,11 @@ in
           }
           {
             assertion = config.systemd.services ? router-ha-pair-status
-              && config.systemd.services.router-ha-pair-status.environment.PAIR_STATUS_BIND == "10.99.0.1";
-            message = "router-ha-pair-status.service must bind to the sync/local interface address rather than wildcard.";
+              && config.systemd.services.router-ha-pair-status.environment.PAIR_STATUS_BIND == "10.99.0.1"
+              && lib.hasInfix "10.99.0.2" config.systemd.services.router-ha-pair-status.environment.PAIR_STATUS_ALLOWED_PEERS
+              && config.systemd.services.router-ha-pair-status.serviceConfig.TasksMax == 32
+              && config.systemd.services.router-ha-pair-status.serviceConfig.MemoryMax == "128M";
+            message = "router-ha-pair-status.service must bind to the sync/local interface, enforce peer allowlist, and set resource limits.";
           }
           {
             assertion = lib.hasInfix ''iifname "eth3" ip saddr 10.99.0.2 tcp dport 9198 accept'' fwRules;
