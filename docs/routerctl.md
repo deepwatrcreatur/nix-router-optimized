@@ -11,7 +11,7 @@ Every subcommand takes `--json`.
 | `routerctl interfaces` | Addresses, operstate and NIC offload profiles |
 | `routerctl diagnostics` | Kernel sysctls and conntrack usage |
 | `routerctl firewall summary\|explain\|trace` | nftables counters, zone policy for a flow, live nftrace |
-| `routerctl ha` | VRRP role, priority, WAN health pin, conntrackd sync, Kea HA state (`--pair` for pair readiness) |
+| `routerctl ha` | VRRP role, priority, WAN health pin, conntrackd sync, Kea HA state (`--pair` for readiness, `handover` for planned step-down) |
 | `routerctl leases` | Current Kea DHCPv4 leases |
 | `routerctl dns` | Technitium zones: type, serial and sync state |
 | `routerctl routes` | Kernel main-table routes and the FRR RIB |
@@ -45,7 +45,22 @@ No output contains the Technitium API token or keepalived's configuration
     "priority": 100,
     "configured_priority": 100,
     "keepalived_active": true,
-    "wan_health_pinned": false
+    "wan_health_pinned": false,
+    "handover_pinned": false,
+    "handover_until": null
+  },
+  "wan": {
+    "available": true,
+    "reason": null,
+    "configured": true,
+    "interface": "eth1",
+    "operstate": "up",
+    "ipv4_addresses": ["198.51.100.50/24"],
+    "ipv6_addresses": [],
+    "has_default_v4": true,
+    "has_default_v6": false,
+    "ipv4_forwarding": true,
+    "ipv6_forwarding": true
   },
   "conntrack": {
     "available": true,
@@ -112,6 +127,7 @@ maintenance handover readiness:
   - `vrrp_unavailable`, `vrrp_inactive`, `vrrp_fault`, `vrrp_split_brain`,
     `vrrp_no_master` — VRRP role/keepalived health failure on either node.
   - `wan_health_pinned` — either node has its VRRP priority pinned to 1.
+  - `handover_pinned` — either node currently has an active planned handover hold.
   - `conntrack_stale` — `conntrackd` is stopped/unavailable on either node,
     exceeds `--conntrack-max-age` (default 300 s), or the BACKUP external
     cache is empty while MASTER has active flows.
@@ -120,6 +136,34 @@ maintenance handover readiness:
   - `dns_lag` — Technitium is unavailable on one node, any zone has
     `sync_failed`/`notify_failed`/`expired`, or SOA serials diverge between
     MASTER and BACKUP.
+
+### `routerctl ha handover`
+
+Reversible, planned VRRP step-down for rolling upgrades and maintenance.
+**Never stops or restarts `keepalived`.**
+
+```bash
+routerctl ha handover --hold-minutes 15 --json   # step down and hold BACKUP for 15 min
+routerctl ha handover --hold-seconds 60 --json   # explicit hold in seconds
+routerctl ha handover --cancel --json            # lift hold early and restore normal priority
+```
+
+Behavior:
+1. Checks that the local node is VRRP `master` and `routerctl ha --pair`
+   reports `ready: true`. If not ready, exits non-zero without touching any
+   runtime state.
+2. Writes `/run/router-ha/handover-until` (tracked by `router_ha_handover_pin`,
+   weight `-253`, pinning priority to 1 for the hold duration) and a brief
+   `/run/router-ha/handover-yield-until` (tracked by `router_ha_handover_yield`,
+   weight `0`, triggering a momentary `FAULT` so the peer takes over immediately
+   without waiting for `preempt_delay`).
+3. Polls until the local node is `backup` with `keepalived` still active, the
+   peer is `master`, and the peer has its WAN lease, default route(s), and
+   IPv4/IPv6 forwarding active. If verification times out (`--timeout`, default
+   `45` s), clears both hold files and exits non-zero.
+4. Once the hold expires (or `--cancel` is run, or `keepalived` restarts),
+   normal VRRP priority is restored and the higher-priority node reclaims
+   `master` after `preemptDelay`.
 
 ### `routerctl leases --json`
 
@@ -185,4 +229,9 @@ use their tools' own field names.
 reporting unavailable. It also checks that the stopped primary reports Kea
 as unavailable. `vm-router-technitium-zone-ha` asserts the VRRP role,
 Primary/Secondary zone types on each node, `leases` unavailable, and that
-no output contains the API token.
+no output contains the API token. `vm-router-ha-pair-readiness` exercises
+`routerctl ha --pair --json` under steady state and `conntrack_stale`,
+`kea_partner_down`, and `dns_lag` mutations. `vm-router-ha-handover` exercises
+`routerctl ha handover` refusal on an unready peer, live NATed TCP stream
+survival across planned handover without stopping `keepalived`, preemption
+suppression during the hold, automatic hand-back, and `--cancel`.

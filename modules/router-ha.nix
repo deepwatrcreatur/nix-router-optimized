@@ -151,6 +151,25 @@ let
       # comes up, so the first returning packets find their NAT entries.
       # Only the commit runs first; the rest waits until the WAN is up.
       ${conntrackdCtl "-c"}
+      # GOTCHA: a bulk resync of an nftables flowtable [OFFLOAD] TCP flow omits
+      # the TCP state, so conntrackd -c commits it as NONE. Linux nf_conntrack
+      # marks reply-direction ACKs on a NONE entry as INVALID before reverse-NAT,
+      # dropping the stream. Promote committed [ASSURED] NONE TCP entries to
+      # ESTABLISHED before the WAN comes up.
+      ${cts.package}/bin/conntrack -L -p tcp 2>/dev/null \
+        | ${pkgs.gawk}/bin/awk '/ NONE / && /\[ASSURED\]/ {
+            src=""; dst=""; sport=""; dport="";
+            for (i=1; i<=NF; i++) {
+              if (!src && $i ~ /^src=/) src=substr($i, 5);
+              else if (!dst && $i ~ /^dst=/) dst=substr($i, 5);
+              else if (!sport && $i ~ /^sport=/) sport=substr($i, 7);
+              else if (!dport && $i ~ /^dport=/) dport=substr($i, 7);
+            }
+            if (src && dst && sport && dport) print src, dst, sport, dport;
+          }' \
+        | while read -r s d sp dp; do
+            ${cts.package}/bin/conntrack -U -p tcp -s "$s" -d "$d" --sport "$sp" --dport "$dp" --state ESTABLISHED >/dev/null 2>&1 || true
+          done
     ''}
     ${optionalString cfg.wan.enable ''
       echo "Transitioning to MASTER: Bringing up WAN ${cfg.wan.interface}..."
@@ -183,8 +202,16 @@ let
   '';
 
   demoteActiveOwnership = role: roleScript: writeCheckedShellScript "router-ha-demote-${role}" ''
+    prev_role=$(${pkgs.coreutils}/bin/cat /run/router-ha/role 2>/dev/null || true)
     ${roleScript}
     ${pkgs.coreutils}/bin/rm -f ${escapeShellArg masterPendingFile}
+    # WHY: FAULT already downed the WAN and restarted conntrackd; on the
+    # subsequent FAULT -> BACKUP transition (e.g. planned handover yield
+    # clearing), keep conntrackd running so its freshly synced external cache
+    # is not wiped right after the peer took over.
+    if [ "${role}" = "backup" ] && [ "$prev_role" = "fault" ]; then
+      exit 0
+    fi
     ${optionalString (cts.enable && cfg.wan.enable) ''
       # GOTCHA: taking the WAN down makes the kernel delete its masquerade
       # entries, and a running conntrackd would send those deletes to the
@@ -286,6 +313,10 @@ let
   # weight -253), "0" restores it. Only the health check writes it.
   wanPenaltyFile = "${runtimeDir}/wan-penalty";
   wanFailCountFile = "${runtimeDir}/wan-health-failures";
+  # Planned maintenance handover files (router-23p). Written only by explicit
+  # operator `routerctl ha handover`; never written by automatic readiness checks.
+  handoverUntilFile = "${runtimeDir}/handover-until";
+  handoverYieldFile = "${runtimeDir}/handover-yield-until";
   # Written by notify_master after the WAN is raised; the startup grace
   # counts from here so slow link setup does not eat into it.
   wanUpSinceFile = "${runtimeDir}/wan-up-since";
@@ -1305,10 +1336,15 @@ in
           virtualIps = [
             { addr = cfg.virtualIp; }
           ];
-          trackScripts = optionals wanHealthEnabled [
-            "router_ha_wan_health"
-            "router_ha_wan_pin"
-          ];
+          trackScripts =
+            [
+              "router_ha_handover_yield"
+              "router_ha_handover_pin"
+            ]
+            ++ optionals wanHealthEnabled [
+              "router_ha_wan_health"
+              "router_ha_wan_pin"
+            ];
           extraConfig = ''
             ${optionalString (cfg.preemptDelay != null) "preempt_delay ${toString cfg.preemptDelay}"}
             ${garpConfig}
@@ -1320,36 +1356,84 @@ in
         };
       };
 
-      services.keepalived.vrrpScripts = mkIf wanHealthEnabled {
-        router_ha_wan_health = {
-          script = "${wanHealthScript}";
-          inherit (hc) interval;
-          # The script counts failures itself; keepalived acts on each result.
-          timeout = hc.interval + 5;
-          fall = 1;
-          rise = 1;
-          user = "root";
+      services.keepalived.vrrpScripts =
+        {
+          # WHY: Planned handover (router-23p) yields briefly (FAULT -> priority-0
+          # advert) so the peer promotes immediately without waiting for preempt_delay,
+          # while keepalived stays running the whole time.
+          router_ha_handover_yield = {
+            script = "${writeCheckedShellScript "router-ha-handover-yield" ''
+              until=$(${pkgs.coreutils}/bin/cat ${escapeShellArg handoverYieldFile} 2>/dev/null || echo 0)
+              now=$(${pkgs.coreutils}/bin/date +%s)
+              if [ -n "$until" ] && [ "$until" -gt "$now" ] 2>/dev/null; then
+                exit 1
+              fi
+              if [ -f ${escapeShellArg handoverYieldFile} ]; then
+                ${pkgs.coreutils}/bin/rm -f ${escapeShellArg handoverYieldFile}
+              fi
+              exit 0
+            ''}";
+            interval = 1;
+            fall = 1;
+            rise = 1;
+            user = "root";
+          };
+          # WHY: Suppresses preemption back for the handover hold duration by
+          # pinning priority to 1; once the timestamp expires (or --cancel deletes
+          # the file), normal priority returns automatically for hand-back.
+          router_ha_handover_pin = {
+            script = "${writeCheckedShellScript "router-ha-handover-pin" ''
+              until=$(${pkgs.coreutils}/bin/cat ${escapeShellArg handoverUntilFile} 2>/dev/null || echo 0)
+              now=$(${pkgs.coreutils}/bin/date +%s)
+              if [ -n "$until" ] && [ "$until" -gt "$now" ] 2>/dev/null; then
+                exit 1
+              fi
+              if [ -f ${escapeShellArg handoverUntilFile} ]; then
+                ${pkgs.coreutils}/bin/rm -f ${escapeShellArg handoverUntilFile}
+              fi
+              exit 0
+            ''}";
+            interval = 1;
+            weight = -253;
+            fall = 1;
+            rise = 1;
+            user = "root";
+          };
+        }
+        // optionalAttrs wanHealthEnabled {
+          router_ha_wan_health = {
+            script = "${wanHealthScript}";
+            inherit (hc) interval;
+            # The script counts failures itself; keepalived acts on each result.
+            timeout = hc.interval + 5;
+            fall = 1;
+            rise = 1;
+            user = "root";
+          };
+          # GOTCHA: a track_file would react faster, but the nixpkgs module
+          # renders extraConfig after the instances, and keepalived ignores a
+          # track_file referenced before it is declared.
+          router_ha_wan_pin = {
+            script = "${writeCheckedShellScript "router-ha-wan-pin" ''
+              [ "$(${pkgs.coreutils}/bin/cat ${escapeShellArg wanPenaltyFile} 2>/dev/null)" != 1 ]
+            ''}";
+            interval = 1;
+            weight = -253;
+            fall = 1;
+            rise = 1;
+            user = "root";
+          };
         };
-        # GOTCHA: a track_file would react faster, but the nixpkgs module
-        # renders extraConfig after the instances, and keepalived ignores a
-        # track_file referenced before it is declared.
-        router_ha_wan_pin = {
-          script = "${writeCheckedShellScript "router-ha-wan-pin" ''
-            [ "$(${pkgs.coreutils}/bin/cat ${escapeShellArg wanPenaltyFile} 2>/dev/null)" != 1 ]
-          ''}";
-          interval = 1;
-          weight = -253;
-          fall = 1;
-          rise = 1;
-          user = "root";
-        };
-      };
 
-      # INVARIANT: a keepalived (re)start clears the pin, so a restart is a
-      # fresh start and the manual way to lift it early.
-      systemd.services.keepalived.serviceConfig.ExecStartPre = mkIf wanHealthEnabled (mkBefore [
-        "+${pkgs.coreutils}/bin/rm -f ${wanPenaltyFile} ${wanFailCountFile}"
-      ]);
+      # INVARIANT: a keepalived (re)start clears handover and WAN pins, so a
+      # restart is always a fresh start and a manual way to lift any hold early.
+      # Ordered between nixpkgs's keepalived-pre-start (1000) and peerWaitScript (mkAfter 1500).
+      systemd.services.keepalived.serviceConfig.ExecStartPre = mkOrder 1200 (
+        [ "+${pkgs.coreutils}/bin/rm -f ${handoverUntilFile} ${handoverYieldFile}" ]
+        ++ optionals wanHealthEnabled [
+          "+${pkgs.coreutils}/bin/rm -f ${wanPenaltyFile} ${wanFailCountFile}"
+        ]
+      );
 
       systemd.services.keepalived.serviceConfig.ExecStopPost = [
         "+${keepalivedStopScript}"
@@ -1675,6 +1759,10 @@ in
             virtual_ip = cfg.virtualIp;
             peer_address = effectivePeerAddr;
             pair_status_port = ps.port;
+            wan = {
+              enabled = cfg.wan.enable;
+              interface = if cfg.wan.enable then cfg.wan.interface else null;
+            };
             conntrack_sync = {
               enabled = cts.enable;
               interface = if cts.enable then cts.interface else null;

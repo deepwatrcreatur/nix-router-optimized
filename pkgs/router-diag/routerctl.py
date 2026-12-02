@@ -516,6 +516,8 @@ TECHNITIUM_TOKEN_FILE = "/var/lib/private/technitium-dns-server/nix-router-api-t
 TECHNITIUM_API = "http://127.0.0.1:5380/api"
 HA_PAIR_CONFIG_FILE = "/etc/router-ha/pair.json"
 HA_CONNTRACK_LAST_SYNC_FILE = "/run/router-ha/conntrack-last-sync"
+HA_HANDOVER_UNTIL_FILE = "/run/router-ha/handover-until"
+HA_HANDOVER_YIELD_FILE = "/run/router-ha/handover-yield-until"
 KEA_HEALTHY_STATES = frozenset({"load-balancing", "hot-standby"})
 DEFAULT_CONNTRACK_MAX_AGE = 300
 
@@ -691,6 +693,107 @@ def get_conntrack_state(pair_cfg=None):
     }
 
 
+def _read_sysctl_flag(path):
+    try:
+        with open(path) as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return None
+
+
+def get_wan_state(pair_cfg=None):
+    """Inspect configured WAN interface lease, default-route, and forwarding state."""
+    pair_cfg = pair_cfg or {}
+    wan_cfg = pair_cfg.get("wan") or {}
+    configured = bool(wan_cfg.get("enabled", False))
+    iface = wan_cfg.get("interface")
+    v4_fwd = _read_sysctl_flag("/proc/sys/net/ipv4/ip_forward")
+    v6_fwd = _read_sysctl_flag("/proc/sys/net/ipv6/conf/all/forwarding")
+    if not configured or not iface:
+        return unavailable(
+            "WAN ownership not configured in router-ha",
+            configured=False,
+            interface=None,
+            operstate=None,
+            ipv4_addresses=[],
+            ipv6_addresses=[],
+            has_default_v4=False,
+            has_default_v6=False,
+            ipv4_forwarding=v4_fwd,
+            ipv6_forwarding=v6_fwd,
+        )
+
+    rc_a, out_a, err_a = run_cmd(["ip", "-j", "addr", "show", "dev", iface])
+    if rc_a != 0:
+        return unavailable(
+            f"ip addr show {iface} failed: {(err_a or out_a).strip() or f'exit {rc_a}'}",
+            configured=True,
+            interface=iface,
+            operstate=None,
+            ipv4_addresses=[],
+            ipv6_addresses=[],
+            has_default_v4=False,
+            has_default_v6=False,
+            ipv4_forwarding=v4_fwd,
+            ipv6_forwarding=v6_fwd,
+        )
+    try:
+        items = json.loads(out_a)
+        info = items[0] if items else {}
+    except ValueError:
+        info = {}
+
+    operstate = (info.get("operstate") or "unknown").lower()
+    v4_addrs = []
+    v6_addrs = []
+    for addr in info.get("addr_info") or []:
+        if addr.get("scope") != "global":
+            continue
+        cidr = f"{addr.get('local')}/{addr.get('prefixlen')}"
+        if addr.get("family") == "inet":
+            v4_addrs.append(cidr)
+        elif addr.get("family") == "inet6":
+            v6_addrs.append(cidr)
+
+    rc_r4, out_r4, _ = run_cmd(["ip", "-4", "-j", "route", "show", "default", "dev", iface])
+    rc_r6, out_r6, _ = run_cmd(["ip", "-6", "-j", "route", "show", "default", "dev", iface])
+    try:
+        has_v4 = rc_r4 == 0 and len(json.loads(out_r4 or "[]")) > 0
+    except ValueError:
+        has_v4 = False
+    try:
+        has_v6 = rc_r6 == 0 and len(json.loads(out_r6 or "[]")) > 0
+    except ValueError:
+        has_v6 = False
+
+    return {
+        "available": True,
+        "reason": None,
+        "configured": True,
+        "interface": iface,
+        "operstate": operstate,
+        "ipv4_addresses": v4_addrs,
+        "ipv6_addresses": v6_addrs,
+        "has_default_v4": has_v4,
+        "has_default_v6": has_v6,
+        "ipv4_forwarding": v4_fwd,
+        "ipv6_forwarding": v6_fwd,
+    }
+
+
+def read_handover_until(now=None):
+    import time
+
+    if now is None:
+        now = int(time.time())
+    raw = read_text(HA_HANDOVER_UNTIL_FILE)
+    if raw and raw.isdigit():
+        until = int(raw)
+        if until > now:
+            return until
+    return None
+
+
 def get_running_generation():
     try:
         if os.path.exists("/run/current-system"):
@@ -713,6 +816,7 @@ def get_ha_data():
     kea_ha = get_kea_ha_state()
     kea_ha["configured"] = bool((pair_cfg.get("kea_ha") or {}).get("enabled", False))
     conntrack = get_conntrack_state(pair_cfg)
+    wan = get_wan_state(pair_cfg)
     dns_full = get_dns_data()
     dns = {k: v for k, v in dns_full.items() if k != "schema_version"}
     dns["configured"] = bool((pair_cfg.get("dns") or {}).get("enabled", False))
@@ -727,8 +831,10 @@ def get_ha_data():
             since = None
         penalty = read_text(HA_PENALTY_FILE)
         wan_pinned = penalty == "1"
+        handover_until = read_handover_until()
+        handover_pinned = handover_until is not None
         configured_prio = pair_cfg.get("priority")
-        effective_prio = 1 if wan_pinned else configured_prio
+        effective_prio = 1 if (wan_pinned or handover_pinned) else configured_prio
         vrrp = {
             "available": True,
             "reason": None,
@@ -740,12 +846,15 @@ def get_ha_data():
             # router-ha wan.healthCheck: "1" means this node yielded and its
             # VRRP priority is pinned to 1.
             "wan_health_pinned": wan_pinned,
+            "handover_pinned": handover_pinned,
+            "handover_until": handover_until,
         }
     return {
         "schema_version": SCHEMA_VERSION,
         "node": pair_cfg.get("node_name") or socket.gethostname(),
         "generation": get_running_generation(),
         "vrrp": vrrp,
+        "wan": wan,
         "conntrack": conntrack,
         "kea_ha": kea_ha,
         "dns": dns,
@@ -814,6 +923,8 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
             fail("vrrp_fault", "local", "local node VRRP role is fault")
         if local_vrrp.get("wan_health_pinned"):
             fail("wan_health_pinned", "local", "local node WAN health check pinned VRRP priority to 1")
+        if local_vrrp.get("handover_pinned"):
+            fail("handover_pinned", "local", "local node has an active planned handover hold")
 
     if peer_reachable and peer_vrrp.get("available"):
         if not peer_vrrp.get("keepalived_active"):
@@ -822,6 +933,8 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
             fail("vrrp_fault", "peer", "peer node VRRP role is fault")
         if peer_vrrp.get("wan_health_pinned"):
             fail("wan_health_pinned", "peer", "peer node WAN health check pinned VRRP priority to 1")
+        if peer_vrrp.get("handover_pinned"):
+            fail("handover_pinned", "peer", "peer node has an active planned handover hold")
 
     if local_vrrp.get("available") and peer_reachable and peer_vrrp.get("available"):
         roles = [local_vrrp.get("role"), peer_vrrp.get("role")]
@@ -957,7 +1070,203 @@ def get_ha_pair_data(peer_url=None, peer_file=None, conntrack_max_age=DEFAULT_CO
     )
 
 
+def write_atomic(path, content):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w") as f:
+        f.write(content)
+    os.replace(tmp, path)
+
+
+def clear_handover_files():
+    for path in (HA_HANDOVER_YIELD_FILE, HA_HANDOVER_UNTIL_FILE):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
+def peer_wan_ready(peer, expect_v6=False, expect_wan=False):
+    wan = peer.get("wan")
+    if not isinstance(wan, dict) or wan.get("configured") is None:
+        if expect_wan:
+            return False, "peer did not report WAN state (upgrade peer before handover)"
+        return True, None
+    if wan.get("configured") is False:
+        if expect_wan:
+            return False, "peer WAN ownership is not configured while local node owns WAN"
+        if wan.get("ipv4_forwarding") is False:
+            return False, "peer IPv4 forwarding is disabled"
+        if expect_v6 and wan.get("ipv6_forwarding") is False:
+            return False, "peer IPv6 forwarding is disabled"
+        return True, None
+    if not wan.get("available"):
+        return False, wan.get("reason") or "peer WAN unavailable"
+    if wan.get("operstate") != "up":
+        return False, f"peer WAN operstate is {wan.get('operstate')}"
+    if wan.get("ipv4_forwarding") is False:
+        return False, "peer IPv4 forwarding is disabled"
+    if not wan.get("ipv4_addresses") or not wan.get("has_default_v4"):
+        return False, "peer WAN lacks IPv4 lease or default IPv4 route"
+    if expect_v6 and wan.get("ipv6_forwarding") is False:
+        return False, "peer IPv6 forwarding is disabled"
+    if expect_v6 and not wan.get("has_default_v6"):
+        return False, "peer WAN lacks default IPv6 route"
+    if (peer.get("vrrp") or {}).get("wan_health_pinned"):
+        return False, "peer WAN health check pinned priority to 1"
+    return True, None
+
+
+def cmd_ha_handover(args):
+    import time
+
+    def emit(payload, rc):
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            if payload.get("ok"):
+                print(f"{GREEN}Handover OK:{NC} {payload.get('message')}")
+            else:
+                print(f"{RED}Handover FAILED:{NC} {payload.get('message')}", file=sys.stderr)
+                for r in payload.get("reasons") or []:
+                    print(f"  - {r}", file=sys.stderr)
+        return rc
+
+    if getattr(args, "cancel", False):
+        clear_handover_files()
+        return emit(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "ok": True,
+                "action": "cancel",
+                "message": "cleared planned handover hold; normal VRRP priority restored",
+            },
+            0,
+        )
+
+    hold_seconds = getattr(args, "hold_seconds", None)
+    if hold_seconds is None:
+        hold_seconds = max(1, int(round(getattr(args, "hold_minutes", 15.0) * 60)))
+    timeout_sec = max(5, int(getattr(args, "timeout", 45)))
+    peer_url = getattr(args, "peer_url", None)
+    peer_file = getattr(args, "peer_file", None)
+    conntrack_max_age = getattr(args, "conntrack_max_age", DEFAULT_CONNTRACK_MAX_AGE)
+
+    # 1. Verify local node is MASTER and pair is ready before touching anything.
+    readiness = get_ha_pair_data(
+        peer_url=peer_url,
+        peer_file=peer_file,
+        conntrack_max_age=conntrack_max_age,
+    )
+    local_vrrp = (readiness.get("local") or {}).get("vrrp") or {}
+    if not local_vrrp.get("available") or local_vrrp.get("role") != "master":
+        return emit(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "ok": False,
+                "action": "handover",
+                "reasons": ["not_master"],
+                "message": f"local node is not VRRP master (role={local_vrrp.get('role')})",
+                "readiness": readiness,
+            },
+            1,
+        )
+
+    if local_vrrp.get("configured_priority") == 255:
+        return emit(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "ok": False,
+                "action": "handover",
+                "reasons": ["address_owner_cannot_pin"],
+                "message": "planned handover refused: priority 255 (VRRP address owner) cannot be pinned by track scripts",
+                "readiness": readiness,
+            },
+            1,
+        )
+
+    if not readiness.get("ready"):
+        return emit(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "ok": False,
+                "action": "handover",
+                "reasons": readiness.get("reasons", []),
+                "message": f"pair is not ready for handover: {', '.join(readiness.get('reasons', []))}",
+                "readiness": readiness,
+            },
+            1,
+        )
+
+    local_wan = (readiness.get("local") or {}).get("wan") or {}
+    expect_wan = bool(local_wan.get("configured"))
+    expect_v6 = bool(expect_wan and local_wan.get("has_default_v6"))
+
+    # 2. Pin priority to 1 for hold_seconds, then yield briefly (FAULT -> priority-0)
+    # so the peer takes over immediately while keepalived stays running.
+    now = int(time.time())
+    hold_until = now + hold_seconds
+    yield_until = now + 3
+    write_atomic(HA_HANDOVER_UNTIL_FILE, f"{hold_until}\n")
+    write_atomic(HA_HANDOVER_YIELD_FILE, f"{yield_until}\n")
+
+    # 3. Wait for local -> BACKUP, peer -> MASTER, and peer WAN lease/forwarding.
+    deadline = time.time() + timeout_sec
+    last_reason = "timed out waiting for peer takeover"
+    peer_node = (readiness.get("peer") or {}).get("node")
+    while time.time() < deadline:
+        local_now = get_ha_data()
+        peer_ok, peer_now = fetch_peer_ha(peer_url=peer_url, peer_file=peer_file)
+        lv = local_now.get("vrrp") or {}
+        pv = (peer_now.get("vrrp") or {}) if peer_ok else {}
+
+        if not lv.get("keepalived_active"):
+            last_reason = "local keepalived became inactive during handover"
+        elif lv.get("role") != "backup":
+            last_reason = f"local role is still {lv.get('role')}"
+        elif not peer_ok:
+            last_reason = peer_now.get("reason") or "peer unreachable during handover"
+        elif pv.get("role") != "master":
+            last_reason = f"peer role is still {pv.get('role')}"
+        else:
+            wan_ok, wan_err = peer_wan_ready(peer_now, expect_v6=expect_v6, expect_wan=expect_wan)
+            if wan_ok:
+                peer_node = peer_now.get("node") or peer_node
+                return emit(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "ok": True,
+                        "action": "handover",
+                        "handed_over_to": peer_node,
+                        "hold_seconds": hold_seconds,
+                        "hold_until": hold_until,
+                        "keepalived_active": True,
+                        "message": f"handed over to {peer_node}; preemption suppressed for {hold_seconds}s",
+                        "local": local_now,
+                        "peer": peer_now,
+                    },
+                    0,
+                )
+            last_reason = wan_err or "peer WAN not ready"
+        time.sleep(1.0)
+
+    # Verification failed: clear handover files so local node can recover cleanly.
+    clear_handover_files()
+    return emit(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "ok": False,
+            "action": "handover",
+            "reasons": ["handover_verification_failed"],
+            "message": f"handover failed and hold was cleared: {last_reason}",
+        },
+        1,
+    )
+
+
 def cmd_ha(args):
+    if getattr(args, "ha_action", None) == "handover":
+        return cmd_ha_handover(args)
     if getattr(args, "pair", False):
         data = get_ha_pair_data(
             peer_url=getattr(args, "peer_url", None),
@@ -1288,12 +1597,42 @@ def build_parser():
     ha_parser = subparsers.add_parser(
         "ha",
         parents=[common_parser],
-        help="VRRP role, WAN health pin, Kea HA state, and pair readiness",
+        help="VRRP role, WAN health pin, Kea HA state, pair readiness, and planned handover",
+    )
+    ha_parser.add_argument(
+        "ha_action",
+        nargs="?",
+        choices=["handover"],
+        default=None,
+        help="Optional action: 'handover' performs a guarded planned handover to the peer",
     )
     ha_parser.add_argument(
         "--pair",
         action="store_true",
         help="Query local and peer router nodes and evaluate maintenance readiness",
+    )
+    ha_parser.add_argument(
+        "--hold-minutes",
+        type=float,
+        default=15.0,
+        help="Minutes to suppress preemption back after handover (default: 15)",
+    )
+    ha_parser.add_argument(
+        "--hold-seconds",
+        type=int,
+        default=None,
+        help="Override hold duration in seconds (for short drills/tests)",
+    )
+    ha_parser.add_argument(
+        "--timeout",
+        type=int,
+        default=45,
+        help="Seconds to wait for peer takeover and WAN readiness (default: 45)",
+    )
+    ha_parser.add_argument(
+        "--cancel",
+        action="store_true",
+        help="Clear an active handover hold so normal VRRP priority resumes immediately",
     )
     ha_parser.add_argument(
         "--peer-url",
