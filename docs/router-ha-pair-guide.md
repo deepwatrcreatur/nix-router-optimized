@@ -430,9 +430,10 @@ the one stable master. A mutation that drops the yield fails the 5 s bound.
 ## Tested Lifecycle
 
 The VM test `vm-router-ha-pair` runs two routers with `preemptDelay = 10`
-and a stand-in unit in `singleActiveUnits`, and checks after every
+and a stand-in unit in `masterOnlyUnits`, and checks after every
 transition that exactly one node holds the VIP, the WAN and the unit
-(sampled for 5 s):
+(sampled for 5 s). After a reboot it also checks that the node, booting as
+BACKUP, never started the unit:
 
 | Event on the MASTER | Measured in the VM |
 |---|---|
