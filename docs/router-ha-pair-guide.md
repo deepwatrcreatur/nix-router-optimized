@@ -640,3 +640,52 @@ When enabled:
   `master`, the track script clears `/run/router-ha/partition-guard` and
   keepalived automatically returns to normal `BACKUP` / `MASTER` election.
 
+## HA Event Timeline, WAN Quality Metrics, and Alert Rules
+
+`router-ha` records structured JSON events to journald under
+`SYSLOG_IDENTIFIER=router-ha-event` for every VRRP transition (including yield
+reason such as `vrrp_election`, `handover_yield`, `wan_ipv4_loss`,
+`wan_ipv6_loss`, `wan_health_loss`, or `keepalived_stop`), WAN health yield,
+WAN IPv4 lease acquisition, IPv6 Prefix Delegation (`wan_pd`), and per-family
+`forwarding_recovered` timestamps.
+
+Inspect the timeline on either node with:
+
+```bash
+routerctl ha history
+routerctl ha history --event wan_yield --json
+routerctl ha history --since "1 hour ago" --limit 25
+```
+
+### Dual-Stack WAN Health Probing (`requireAllFamilies`)
+
+When `services.router-ha.wan.healthCheck.targets` contains both IPv4 and IPv6
+targets, each check records per-target RTT and packet loss in
+`/run/router-ha/wan-probe.json`. Setting `requireAllFamilies = true` requires
+at least one target in *each* configured address family to answer so IPv6-only
+(or IPv4-only) upstream loss yields cleanly with reason `wan_ipv6_loss` (or
+`wan_ipv4_loss`).
+
+### Prometheus Metrics & `router-alerting` Rules
+
+When `services.router-ha.pairStatus.enable = true`, `router-ha-pair-status`
+serves Prometheus metrics at `GET /metrics` (using canonical names defined in
+`modules/lib/ha-metrics.nix`), including `router_ha_vrrp_role`,
+`router_ha_dual_master`, `router_ha_peer_reachable`, `router_ha_wan_pinned`,
+`router_ha_partition_guard_active`, `router_ha_conntrack_sync_age_seconds`,
+`router_ha_kea_partner_down`, `router_ha_vrrp_transitions_total`,
+`router_ha_wan_probe_rtt_seconds`, `router_ha_wan_probe_loss_ratio`,
+`router_ha_wan_lease_timestamp_seconds`, `router_ha_wan_pd_prefix_count`, and
+`router_ha_forwarding_recovered_timestamp_seconds`.
+
+When `services.router-alerting.enable = true` alongside `router-ha` (or with
+`services.router-alerting.haRules.enable = true`), Prometheus automatically
+loads alert rules for:
+
+- `RouterHaDualMaster` (split-brain dual MASTER)
+- `RouterHaPeerDown` (out-of-band `pairStatus` peer unreachable)
+- `RouterHaWanPinned` (WAN health check pinned priority low)
+- `RouterHaConntrackSyncStale` (conntrackd sync age exceeds `conntrackSyncStaleSec`)
+- `RouterHaKeaPartnerDown` (Kea DHCPv4 HA in `partner-down` state)
+- `RouterHaPartitionGuardActive` (partition guard latched FAULT safe mode)
+

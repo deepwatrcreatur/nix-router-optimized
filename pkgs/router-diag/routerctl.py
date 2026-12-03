@@ -514,6 +514,12 @@ SCHEMA_VERSION = 1
 
 HA_ROLE_FILE = "/run/router-ha/role"
 HA_PENALTY_FILE = "/run/router-ha/wan-penalty"
+HA_WAN_YIELD_REASON_FILE = "/run/router-ha/wan-yield-reason"
+HA_WAN_PROBE_JSON_FILE = "/run/router-ha/wan-probe.json"
+HA_RECOVERY_JSON_FILE = "/run/router-ha/recovery.json"
+HA_TRANSITIONS_JSON_FILE = "/run/router-ha/transitions.json"
+HA_METRICS_PROM_FILE = "/run/router-ha/metrics.prom"
+HA_EVENT_SYSLOG_TAG = "router-ha-event"
 KEA_DHCP4_SOCKET = "/run/kea/dhcp4.sock"
 KEA_DHCP4_LEASES = "/var/lib/kea/dhcp4.leases"
 TECHNITIUM_TOKEN_FILE = "/var/lib/private/technitium-dns-server/nix-router-api-token"
@@ -808,6 +814,17 @@ def get_running_generation():
     return None
 
 
+def read_json_file(path):
+    raw = read_text(path)
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except ValueError:
+        return None
+
+
 def get_ha_data():
     import socket
     import time
@@ -836,6 +853,7 @@ def get_ha_data():
             since = None
         penalty = read_text(HA_PENALTY_FILE)
         wan_pinned = penalty == "1"
+        wan_yield_reason = read_text(HA_WAN_YIELD_REASON_FILE) or None
         handover_until = read_handover_until()
         handover_pinned = handover_until is not None
         configured_prio = pair_cfg.get("priority")
@@ -851,6 +869,7 @@ def get_ha_data():
             # router-ha wan.healthCheck: "1" means this node yielded and its
             # VRRP priority is pinned to 1.
             "wan_health_pinned": wan_pinned,
+            "wan_yield_reason": wan_yield_reason,
             "handover_pinned": handover_pinned,
             "handover_until": handover_until,
             "partition_guard_active": os.path.exists(HA_PARTITION_GUARD_FILE),
@@ -861,6 +880,9 @@ def get_ha_data():
         "generation": get_running_generation(),
         "vrrp": vrrp,
         "wan": wan,
+        "wan_probe": read_json_file(HA_WAN_PROBE_JSON_FILE),
+        "recovery": read_json_file(HA_RECOVERY_JSON_FILE),
+        "transitions": read_json_file(HA_TRANSITIONS_JSON_FILE),
         "conntrack": conntrack,
         "kea_ha": kea_ha,
         "dns": dns,
@@ -1303,9 +1325,216 @@ def _cmd_ha_handover_locked(args, emit, time):
     )
 
 
+def _prom_escape(value):
+    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def format_ha_prometheus_metrics(data, peer_data=None, peer_reachable=None):
+    """Render router HA state, WAN probe quality, and recovery metrics in Prometheus exposition format."""
+    lines = []
+    vrrp = data.get("vrrp") or {}
+    role = vrrp.get("role") if vrrp.get("available") else None
+
+    lines.append("# HELP router_ha_vrrp_role Current VRRP role (1 for active role, 0 otherwise).")
+    lines.append("# TYPE router_ha_vrrp_role gauge")
+    for r in ("master", "backup", "fault"):
+        lines.append(f'router_ha_vrrp_role{{role="{r}"}} {1 if role == r else 0}')
+
+    peer_role = None
+    if isinstance(peer_data, dict):
+        pv = peer_data.get("vrrp") or {}
+        if pv.get("available"):
+            peer_role = pv.get("role")
+
+    lines.append("# HELP router_ha_dual_master 1 when both local and peer report VRRP MASTER.")
+    lines.append("# TYPE router_ha_dual_master gauge")
+    dual_master = 1 if (role == "master" and peer_role == "master") else 0
+    lines.append(f"router_ha_dual_master {dual_master}")
+
+    if peer_reachable is not None:
+        lines.append("# HELP router_ha_peer_reachable 1 when HA peer responds on pairStatus, 0 otherwise.")
+        lines.append("# TYPE router_ha_peer_reachable gauge")
+        lines.append(f"router_ha_peer_reachable {1 if peer_reachable else 0}")
+
+    lines.append("# HELP router_ha_wan_pinned 1 when WAN health check pinned VRRP priority low.")
+    lines.append("# TYPE router_ha_wan_pinned gauge")
+    lines.append(f"router_ha_wan_pinned {1 if vrrp.get('wan_health_pinned') else 0}")
+
+    lines.append("# HELP router_ha_partition_guard_active 1 when split-brain partition guard is latched.")
+    lines.append("# TYPE router_ha_partition_guard_active gauge")
+    lines.append(f"router_ha_partition_guard_active {1 if vrrp.get('partition_guard_active') else 0}")
+
+    ct = data.get("conntrack") or {}
+    if ct.get("available") and ct.get("last_sync_age_seconds") is not None:
+        lines.append("# HELP router_ha_conntrack_sync_age_seconds Age in seconds of last confirmed conntrackd sync.")
+        lines.append("# TYPE router_ha_conntrack_sync_age_seconds gauge")
+        lines.append(f"router_ha_conntrack_sync_age_seconds {ct['last_sync_age_seconds']}")
+
+    kea = data.get("kea_ha") or {}
+    if kea.get("configured") or kea.get("available"):
+        lines.append("# HELP router_ha_kea_partner_down 1 when Kea DHCP HA is in partner-down state.")
+        lines.append("# TYPE router_ha_kea_partner_down gauge")
+        partner_down = 1 if (kea.get("state") == "partner-down") else 0
+        lines.append(f"router_ha_kea_partner_down {partner_down}")
+
+    transitions = data.get("transitions") or {}
+    counts = transitions.get("counts") if isinstance(transitions, dict) else None
+    last_ts = transitions.get("last_timestamp") if isinstance(transitions, dict) else None
+    if isinstance(counts, dict) and counts:
+        lines.append("# HELP router_ha_vrrp_transitions_total Total VRRP role transitions by role and reason.")
+        lines.append("# TYPE router_ha_vrrp_transitions_total counter")
+        for key, count in sorted(counts.items()):
+            t_role, _, t_reason = str(key).partition(":")
+            t_reason = t_reason or "unknown"
+            lines.append(
+                f'router_ha_vrrp_transitions_total{{role="{_prom_escape(t_role)}",reason="{_prom_escape(t_reason)}"}} {count}'
+            )
+    if isinstance(last_ts, dict) and last_ts:
+        lines.append("# HELP router_ha_vrrp_last_transition_timestamp_seconds Unix timestamp of last VRRP transition.")
+        lines.append("# TYPE router_ha_vrrp_last_transition_timestamp_seconds gauge")
+        for key, ts_val in sorted(last_ts.items()):
+            t_role, _, t_reason = str(key).partition(":")
+            t_reason = t_reason or "unknown"
+            lines.append(
+                f'router_ha_vrrp_last_transition_timestamp_seconds{{role="{_prom_escape(t_role)}",reason="{_prom_escape(t_reason)}"}} {ts_val}'
+            )
+
+    wan_probe = data.get("wan_probe") or {}
+    targets = wan_probe.get("targets") if isinstance(wan_probe, dict) else None
+    if isinstance(targets, list) and targets:
+        lines.append("# HELP router_ha_wan_probe_rtt_seconds Latest WAN health probe RTT in seconds.")
+        lines.append("# TYPE router_ha_wan_probe_rtt_seconds gauge")
+        lines.append("# HELP router_ha_wan_probe_loss_ratio Latest WAN health probe packet loss ratio (0 or 1).")
+        lines.append("# TYPE router_ha_wan_probe_loss_ratio gauge")
+        for entry in targets:
+            if not isinstance(entry, dict):
+                continue
+            target = _prom_escape(entry.get("target", "unknown"))
+            family = _prom_escape(entry.get("family", "ipv4"))
+            loss = entry.get("loss", 1)
+            lines.append(f'router_ha_wan_probe_loss_ratio{{target="{target}",family="{family}"}} {loss}')
+            rtt = entry.get("rtt_seconds")
+            if rtt is not None:
+                lines.append(f'router_ha_wan_probe_rtt_seconds{{target="{target}",family="{family}"}} {rtt}')
+
+    recovery = data.get("recovery") or {}
+    if isinstance(recovery, dict) and recovery:
+        lease_ts_lines = []
+        rec_ts_lines = []
+        rec_dur_lines = []
+        for fam in ("ipv4", "ipv6"):
+            finfo = recovery.get(fam)
+            if not isinstance(finfo, dict):
+                continue
+            if finfo.get("lease_timestamp") is not None:
+                lease_ts_lines.append(
+                    f'router_ha_wan_lease_timestamp_seconds{{family="{fam}"}} {finfo["lease_timestamp"]}'
+                )
+            if finfo.get("forwarding_recovered_timestamp") is not None:
+                rec_ts_lines.append(
+                    f'router_ha_forwarding_recovered_timestamp_seconds{{family="{fam}"}} {finfo["forwarding_recovered_timestamp"]}'
+                )
+            if finfo.get("forwarding_recovery_duration_seconds") is not None:
+                rec_dur_lines.append(
+                    f'router_ha_forwarding_recovery_duration_seconds{{family="{fam}"}} {finfo["forwarding_recovery_duration_seconds"]}'
+                )
+        if lease_ts_lines:
+            lines.append("# HELP router_ha_wan_lease_timestamp_seconds Unix timestamp of last acquired WAN lease or PD.")
+            lines.append("# TYPE router_ha_wan_lease_timestamp_seconds gauge")
+            lines.extend(lease_ts_lines)
+        if recovery.get("pd_prefix_count") is not None:
+            lines.append("# HELP router_ha_wan_pd_prefix_count Number of delegated IPv6 prefixes on WAN.")
+            lines.append("# TYPE router_ha_wan_pd_prefix_count gauge")
+            lines.append(f"router_ha_wan_pd_prefix_count {recovery['pd_prefix_count']}")
+        if rec_ts_lines:
+            lines.append("# HELP router_ha_forwarding_recovered_timestamp_seconds Unix timestamp when per-family forwarding recovered after promotion.")
+            lines.append("# TYPE router_ha_forwarding_recovered_timestamp_seconds gauge")
+            lines.extend(rec_ts_lines)
+        if rec_dur_lines:
+            lines.append("# HELP router_ha_forwarding_recovery_duration_seconds Seconds from MASTER promotion to per-family forwarding recovery.")
+            lines.append("# TYPE router_ha_forwarding_recovery_duration_seconds gauge")
+            lines.extend(rec_dur_lines)
+
+    return "\n".join(lines) + "\n"
+
+
+def parse_ha_history_lines(lines, event_filter=None, limit=50):
+    """Parse newline-delimited JSON HA events from journald (or a test file)."""
+    events = []
+    for raw in lines:
+        raw = raw.strip()
+        if not raw or not raw.startswith("{"):
+            continue
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if event_filter and obj.get("event") != event_filter:
+            continue
+        events.append(obj)
+    if limit is not None and limit > 0:
+        events = events[-limit:]
+    return events
+
+
+def cmd_ha_history(args):
+    history_file = getattr(args, "history_file", None)
+    event_filter = getattr(args, "event", None)
+    limit = getattr(args, "limit", 50)
+    since = getattr(args, "since", None)
+
+    if history_file:
+        try:
+            with open(history_file) as f:
+                raw_lines = f.readlines()
+        except OSError as exc:
+            err: dict[str, Any] = {"ok": False, "error": f"cannot read {history_file}: {exc}", "events": []}
+            if args.json:
+                print(json.dumps(err, indent=2))
+            else:
+                print(f"{RED}Error:{NC} {err['error']}", file=sys.stderr)
+            return 1
+    else:
+        cmd = ["journalctl", "-t", HA_EVENT_SYSLOG_TAG, "-o", "cat", "--no-pager"]
+        if since:
+            cmd.extend(["--since", since])
+        rc, out, err_out = run_cmd(cmd)
+        if rc != 0 and not out:
+            payload: dict[str, Any] = {"ok": False, "error": (err_out or f"journalctl exited {rc}").strip(), "events": []}
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"{RED}Error:{NC} {payload['error']}", file=sys.stderr)
+            return 1
+        raw_lines = out.splitlines()
+
+    events = parse_ha_history_lines(raw_lines, event_filter=event_filter, limit=limit)
+    if args.json:
+        print(json.dumps({"schema_version": SCHEMA_VERSION, "count": len(events), "events": events}, indent=2))
+        return 0
+
+    print(f"{YELLOW}--- HA Event History ({len(events)} events) ---{NC}")
+    if not events:
+        print("  (no structured HA events recorded)")
+        return 0
+    for ev in events:
+        ts = ev.get("ts") or "-"
+        kind = ev.get("event") or "event"
+        role = ev.get("role") or ev.get("family") or "-"
+        reason = ev.get("reason") or "-"
+        details = ev.get("details")
+        detail_str = f" {json.dumps(details, sort_keys=True)}" if isinstance(details, dict) and details else ""
+        print(f"  {ts}  {kind:<22} {role:<8} reason={reason}{detail_str}")
+    return 0
+
+
 def cmd_ha(args):
     if getattr(args, "ha_action", None) == "handover":
         return cmd_ha_handover(args)
+    if getattr(args, "ha_action", None) == "history":
+        return cmd_ha_history(args)
     if getattr(args, "pair", False):
         data = get_ha_pair_data(
             peer_url=getattr(args, "peer_url", None),
@@ -1641,9 +1870,30 @@ def build_parser():
     ha_parser.add_argument(
         "ha_action",
         nargs="?",
-        choices=["handover"],
+        choices=["handover", "history"],
         default=None,
-        help="Optional action: 'handover' performs a guarded planned handover to the peer",
+        help="Optional action: 'handover' performs a guarded planned handover; 'history' shows structured HA events",
+    )
+    ha_parser.add_argument(
+        "--limit",
+        type=int,
+        default=50,
+        help="Maximum number of HA history events to display (default: 50)",
+    )
+    ha_parser.add_argument(
+        "--since",
+        default=None,
+        help="Filter HA history events since timestamp/relative time (passed to journalctl --since)",
+    )
+    ha_parser.add_argument(
+        "--event",
+        default=None,
+        help="Filter HA history by event type (e.g. vrrp_transition, wan_yield, wan_lease, wan_pd, forwarding_recovered)",
+    )
+    ha_parser.add_argument(
+        "--history-file",
+        default=None,
+        help="Read newline-delimited JSON HA events from a file instead of journald",
     )
     ha_parser.add_argument(
         "--pair",

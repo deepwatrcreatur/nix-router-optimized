@@ -92,7 +92,42 @@ in
                     })
 
 
-        suite = unittest.defaultTestLoader.loadTestsFromTestCase(ParseMemfileLeasesTests)
+        class HaHistoryAndMetricsTests(unittest.TestCase):
+            def test_parse_ha_history_lines_filters_and_limits(self):
+                lines = [
+                    "not json",
+                    '{"ts":"2026-12-02T19:00:00Z","event":"vrrp_transition","role":"master","reason":"vrrp_election"}',
+                    '{"ts":"2026-12-02T19:00:05Z","event":"wan_yield","reason":"wan_ipv6_loss"}',
+                    '{"ts":"2026-12-02T19:00:06Z","event":"vrrp_transition","role":"fault","reason":"wan_ipv6_loss"}',
+                ]
+                all_events = rc.parse_ha_history_lines(lines, limit=2)
+                self.assertEqual(len(all_events), 2)
+                self.assertEqual(all_events[0]["event"], "wan_yield")
+                self.assertEqual(all_events[1]["reason"], "wan_ipv6_loss")
+
+                only_yield = rc.parse_ha_history_lines(lines, event_filter="wan_yield", limit=10)
+                self.assertEqual(len(only_yield), 1)
+                self.assertEqual(only_yield[0]["reason"], "wan_ipv6_loss")
+
+            def test_format_ha_prometheus_metrics_dual_master_and_wan_probe(self):
+                text = rc.format_ha_prometheus_metrics(
+                    {
+                        "vrrp": {"available": True, "role": "master", "wan_health_pinned": False, "partition_guard_active": False},
+                        "wan_probe": {"targets": [{"target": "2001:db8:1::1", "family": "ipv6", "loss": 1, "rtt_seconds": None}]},
+                    },
+                    peer_data={"vrrp": {"available": True, "role": "master"}},
+                    peer_reachable=True,
+                )
+                self.assertIn('router_ha_vrrp_role{role="master"} 1', text)
+                self.assertIn("router_ha_dual_master 1", text)
+                self.assertIn("router_ha_peer_reachable 1", text)
+                self.assertIn('router_ha_wan_probe_loss_ratio{target="2001:db8:1::1",family="ipv6"} 1', text)
+
+
+        suite = unittest.TestSuite([
+            unittest.defaultTestLoader.loadTestsFromTestCase(ParseMemfileLeasesTests),
+            unittest.defaultTestLoader.loadTestsFromTestCase(HaHistoryAndMetricsTests),
+        ])
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         sys.exit(0 if result.wasSuccessful() else 1)
         PY

@@ -44,6 +44,7 @@ let
       };
       watchdog.pingUrlFile = "/run/secrets/hc";
       newDhcpDevices.enable = true;
+      haRules.enable = true;
     };
   };
   cfg =
@@ -104,9 +105,12 @@ in
 
   # Exercises the generated configs and scripts, not just their evaluation.
   router-alerting-runtime = pkgs.runCommand "router-alerting-runtime" {
-    nativeBuildInputs = [ pkgs.prometheus-alertmanager pkgs.kea pkgs.python3 pkgs.jq pkgs.curl pkgs.coreutils pkgs.gnugrep ];
+    nativeBuildInputs = [ (pkgs.prometheus.cli or pkgs.prometheus) pkgs.prometheus-alertmanager pkgs.kea pkgs.python3 pkgs.jq pkgs.curl pkgs.coreutils pkgs.gnugrep ];
   } ''
     set -euo pipefail
+    echo "== promtool check rules (HA alert rules)"
+    promtool check rules ${cfg.services.router-alerting.haRules.ruleFile}
+
     echo "== amtool"
     amtool check-config ${amConfig}
 

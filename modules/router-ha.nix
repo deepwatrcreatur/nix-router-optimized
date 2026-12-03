@@ -8,10 +8,15 @@ let
   # at build time (modules/lib/shell.nix).
   inherit (import ./lib/shell.nix { inherit pkgs lib; }) writeCheckedShellScript;
   haState = import ./lib/ha-state.nix;
+  haMetrics = import ./lib/ha-metrics.nix;
   runtimeDir = haState.runtimeDir;
   masterPendingFile = haState.files.masterPending;
   roleStateFile = haState.files.role;
   partitionGuardFile = haState.files.partitionGuard;
+  wanYieldReasonFile = haState.files.wanYieldReason;
+  wanProbeJsonFile = haState.files.wanProbeJson;
+  recoveryJsonFile = haState.files.recoveryJson;
+  transitionsJsonFile = haState.files.transitionsJson;
   # Created by keepalived; read by notifyFifoReader.
   notifyFifo = haState.files.notifyFifo;
   pg = cfg.partitionGuard;
@@ -59,6 +64,233 @@ let
     ''}
     ${pkgs.coreutils}/bin/rm -f ${escapeShellArg partitionGuardFile}
     exit 0
+  '';
+
+  # Structured HA event logger (router-se3): writes one compact JSON line per
+  # event to journald under SYSLOG_IDENTIFIER=${haMetrics.eventSyslogTag} and
+  # maintains cumulative VRRP transition counters in ${transitionsJsonFile}.
+  emitHaEventScript = pkgs.writers.writePython3 "router-ha-emit-event" { flakeIgnore = [ "E501" ]; } ''
+    import argparse
+    import datetime
+    import json
+    import os
+    import subprocess
+    import time
+
+    SYSLOG_TAG = "${haMetrics.eventSyslogTag}"
+    RUNTIME_DIR = "${runtimeDir}"
+    TRANSITIONS_FILE = "${transitionsJsonFile}"
+
+
+    def write_atomic_json(path, payload):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, separators=(",", ":"))
+            f.write("\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+
+
+    def main():
+        p = argparse.ArgumentParser()
+        p.add_argument("event")
+        p.add_argument("--role", default=None)
+        p.add_argument("--reason", default=None)
+        p.add_argument("--family", default=None)
+        p.add_argument("--interface", default=None)
+        p.add_argument("--details", default=None)
+        p.add_argument("--details-file", default=None)
+        args = p.parse_args()
+
+        now = time.time()
+        ts = datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        details = {}
+        if args.details:
+            try:
+                details = json.loads(args.details)
+            except ValueError:
+                details = {"raw": args.details}
+        elif args.details_file and os.path.exists(args.details_file):
+            try:
+                with open(args.details_file, encoding="utf-8") as f:
+                    details = json.load(f)
+            except (OSError, ValueError):
+                details = {}
+
+        record = {"ts": ts, "epoch": round(now, 3), "event": args.event}
+        if args.role:
+            record["role"] = args.role
+        if args.reason:
+            record["reason"] = args.reason
+        if args.family:
+            record["family"] = args.family
+        if args.interface:
+            record["interface"] = args.interface
+        if details:
+            record["details"] = details
+
+        line = json.dumps(record, separators=(",", ":"), sort_keys=True)
+        subprocess.run(["${pkgs.util-linux}/bin/logger", "-t", SYSLOG_TAG, "--", line], check=False)
+
+        if args.event == "vrrp_transition" and args.role:
+            state = {"counts": {}, "last_timestamp": {}}
+            if os.path.exists(TRANSITIONS_FILE):
+                try:
+                    with open(TRANSITIONS_FILE, encoding="utf-8") as f:
+                        loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        state["counts"] = dict(loaded.get("counts") or {})
+                        state["last_timestamp"] = dict(loaded.get("last_timestamp") or {})
+                except (OSError, ValueError):
+                    pass
+            key = f"{args.role}:{args.reason or 'vrrp_election'}"
+            state["counts"][key] = int(state["counts"].get(key, 0)) + 1
+            state["last_timestamp"][key] = round(now, 3)
+            write_atomic_json(TRANSITIONS_FILE, state)
+
+
+    if __name__ == "__main__":
+        main()
+  '';
+
+  # Watches a newly promoted WAN interface until IPv4 lease and IPv6 PD/route
+  # recover, emitting structured wan_lease / wan_pd / forwarding_recovered
+  # events and updating ${recoveryJsonFile} for Prometheus metrics.
+  wanRecoveryWatchScript = pkgs.writers.writePython3 "router-ha-recovery-watch" { flakeIgnore = [ "E501" ]; } ''
+    import json
+    import os
+    import subprocess
+    import sys
+    import time
+
+    ROLE_FILE = "${roleStateFile}"
+    RECOVERY_FILE = "${recoveryJsonFile}"
+    EMIT_BIN = "${emitHaEventScript}"
+
+
+    def run(cmd):
+        r = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return r.returncode, r.stdout
+
+
+    def read_role():
+        try:
+            with open(ROLE_FILE, encoding="utf-8") as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+
+
+    def write_atomic_json(path, payload):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, separators=(",", ":"))
+            f.write("\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+
+
+    def emit(event, family=None, iface=None, details=None):
+        cmd = [EMIT_BIN, event]
+        if family:
+            cmd.extend(["--family", family])
+        if iface:
+            cmd.extend(["--interface", iface])
+        if details is not None:
+            cmd.extend(["--details", json.dumps(details, separators=(",", ":"))])
+        subprocess.run(cmd, check=False)
+
+
+    def main():
+        if len(sys.argv) < 2:
+            return
+        iface = sys.argv[1]
+        promoted_at = time.time()
+        state = {"promoted_at": round(promoted_at, 3), "ipv4": {}, "ipv6": {}, "pd_prefix_count": 0}
+        v4_done = False
+        v6_done = False
+        deadline = time.monotonic() + 60.0
+
+        while time.monotonic() < deadline and not (v4_done and v6_done):
+            if read_role() != "master":
+                return
+            now = time.time()
+            elapsed = round(max(0.0, now - promoted_at), 3)
+
+            if not v4_done:
+                rc_a, out_a = run(["${pkgs.iproute2}/bin/ip", "-4", "-j", "addr", "show", "dev", iface, "scope", "global"])
+                rc_r, out_r = run(["${pkgs.iproute2}/bin/ip", "-4", "route", "show", "default", "dev", iface])
+                addrs = []
+                if rc_a == 0 and out_a.strip():
+                    try:
+                        for link in json.loads(out_a):
+                            for info in link.get("addr_info", []):
+                                if info.get("local"):
+                                    addrs.append(f"{info['local']}/{info.get('prefixlen', 32)}")
+                    except ValueError:
+                        pass
+                if addrs and rc_r == 0 and out_r.strip():
+                    v4_done = True
+                    state["ipv4"] = {
+                        "addresses": addrs,
+                        "lease_timestamp": round(now, 3),
+                        "forwarding_recovered_timestamp": round(now, 3),
+                        "forwarding_recovery_duration_seconds": elapsed,
+                    }
+                    write_atomic_json(RECOVERY_FILE, state)
+                    emit("wan_lease", family="ipv4", iface=iface, details={"addresses": addrs})
+                    emit("forwarding_recovered", family="ipv4", iface=iface, details={"elapsed_sec": elapsed, "addresses": addrs})
+
+            if not v6_done:
+                rc_n, out_n = run(["${pkgs.systemd}/bin/networkctl", "status", "--json=short", iface])
+                prefixes = []
+                if rc_n == 0 and out_n.strip():
+                    try:
+                        st = json.loads(out_n)
+                        for p in (st.get("DHCPv6Client") or {}).get("Prefixes") or []:
+                            pfx = p.get("Prefix")
+                            plen = p.get("PrefixLength")
+                            if isinstance(pfx, list) and len(pfx) == 16 and plen is not None:
+                                import ipaddress
+                                prefixes.append(f"{ipaddress.IPv6Address(bytes(pfx))}/{plen}")
+                    except ValueError:
+                        pass
+                rc_a6, out_a6 = run(["${pkgs.iproute2}/bin/ip", "-6", "-j", "addr", "show", "dev", iface, "scope", "global"])
+                addrs6 = []
+                if rc_a6 == 0 and out_a6.strip():
+                    try:
+                        for link in json.loads(out_a6):
+                            for info in link.get("addr_info", []):
+                                if info.get("local"):
+                                    addrs6.append(f"{info['local']}/{info.get('prefixlen', 128)}")
+                    except ValueError:
+                        pass
+                rc_r6, out_r6 = run(["${pkgs.iproute2}/bin/ip", "-6", "route", "show", "default", "dev", iface])
+                if (prefixes or addrs6) and rc_r6 == 0 and out_r6.strip():
+                    v6_done = True
+                    state["pd_prefix_count"] = len(prefixes)
+                    state["ipv6"] = {
+                        "addresses": addrs6,
+                        "prefixes": prefixes,
+                        "lease_timestamp": round(now, 3),
+                        "forwarding_recovered_timestamp": round(now, 3),
+                        "forwarding_recovery_duration_seconds": elapsed,
+                    }
+                    write_atomic_json(RECOVERY_FILE, state)
+                    if prefixes:
+                        emit("wan_pd", family="ipv6", iface=iface, details={"prefixes": prefixes})
+                    elif addrs6:
+                        emit("wan_lease", family="ipv6", iface=iface, details={"addresses": addrs6})
+                    emit("forwarding_recovered", family="ipv6", iface=iface, details={"elapsed_sec": elapsed, "prefixes": prefixes, "addresses": addrs6})
+
+            if not (v4_done and v6_done):
+                time.sleep(0.5)
+
+
+    if __name__ == "__main__":
+        main()
   '';
   hasRouterFirewall = hasAttrByPath [ "services" "router-firewall" "enable" ] options;
   hasRouterBgp = hasAttrByPath [ "services" "router-bgp" "enable" ] options;
@@ -249,6 +481,7 @@ let
       fi
     ''}
     ${masterRoleScript}
+    ${emitHaEventScript} vrrp_transition --role master --reason vrrp_election || true
     # INVARIANT: present only while a promotion runs; the FIFO reader
     # finishes an interrupted one (see notifyFifoReader).
     ${pkgs.coreutils}/bin/touch ${escapeShellArg masterPendingFile}
@@ -272,6 +505,8 @@ let
       # Fresh DHCPv4/DHCPv6/PD with the (possibly cloned) MAC.
       ${pkgs.systemd}/bin/networkctl reconfigure ${escapeShellArg cfg.wan.interface}
       ${optionalString wanHealthEnabled "${pkgs.coreutils}/bin/touch ${escapeShellArg wanUpSinceFile}"}
+      # Record per-family (IPv4/IPv6) lease, PD, and forwarding-recovered timestamps asynchronously.
+      ${wanRecoveryWatchScript} ${escapeShellArg cfg.wan.interface} >/dev/null 2>&1 &
     ''}
     ${optionalString cts.enable ''
       ${conntrackdCtl "-f"}
@@ -294,6 +529,16 @@ let
     prev_role=$(${pkgs.coreutils}/bin/cat /run/router-ha/role 2>/dev/null || true)
     ${roleScript}
     ${pkgs.coreutils}/bin/rm -f ${escapeShellArg masterPendingFile}
+    transition_reason="vrrp_election"
+    if [ "${role}" = "stop" ]; then
+      transition_reason="keepalived_stop"
+    elif [ -f ${escapeShellArg handoverYieldFile} ] || [ -f ${escapeShellArg handoverUntilFile} ]; then
+      transition_reason="handover_yield"
+    elif [ "$(${pkgs.coreutils}/bin/cat ${escapeShellArg wanPenaltyFile} 2>/dev/null || echo 0)" = "1" ]; then
+      transition_reason=$(${pkgs.coreutils}/bin/cat ${escapeShellArg wanYieldReasonFile} 2>/dev/null || echo wan_health_yield)
+      [ -n "$transition_reason" ] || transition_reason="wan_health_yield"
+    fi
+    ${emitHaEventScript} vrrp_transition --role ${escapeShellArg role} --reason "$transition_reason" || true
     # WHY: FAULT already downed the WAN and restarted conntrackd; on the
     # subsequent FAULT -> BACKUP transition (e.g. planned handover yield
     # clearing), keep conntrackd running so its freshly synced external cache
@@ -427,7 +672,7 @@ let
   # VIP stays up somewhere instead of both nodes sitting in FAULT.
   wanHealthScript = writeCheckedShellScript "router-ha-wan-health" ''
     set -u
-    PATH=${makeBinPath [ pkgs.coreutils pkgs.gawk pkgs.iproute2 pkgs.iputils pkgs.util-linux ]}
+    PATH=${makeBinPath [ pkgs.coreutils pkgs.gawk pkgs.iproute2 pkgs.iputils pkgs.jq pkgs.util-linux ]}
     wan=${escapeShellArg cfg.wan.interface}
     role=$(cat ${escapeShellArg roleStateFile} 2>/dev/null || echo backup)
     penalty=$(cat ${escapeShellArg wanPenaltyFile} 2>/dev/null || echo 0)
@@ -436,6 +681,11 @@ let
     set_penalty() {
       printf '%s\n' "$1" > ${escapeShellArg wanPenaltyFile}.tmp
       mv ${escapeShellArg wanPenaltyFile}.tmp ${escapeShellArg wanPenaltyFile}
+    }
+
+    set_yield_reason() {
+      printf '%s\n' "$1" > ${escapeShellArg wanYieldReasonFile}.tmp
+      mv ${escapeShellArg wanYieldReasonFile}.tmp ${escapeShellArg wanYieldReasonFile}
     }
 
     if [ "$role" = fault ] && [ "$penalty" = 1 ]; then
@@ -458,6 +708,7 @@ let
           if [ $((now - since)) -ge ${toString hc.retryAfterSec} ]; then
             logger -t router-ha "WAN health retry: lifting the priority pin"
             set_penalty 0
+            rm -f ${escapeShellArg wanYieldReasonFile}
           fi
         fi
       ''}
@@ -473,24 +724,108 @@ let
     fi
 
     healthy=0
+    yield_reason="wan_health_loss"
     ${if hc.targets == [ ] then ''
+      yield_reason="wan_gateway_unreachable"
       gw=$(ip -4 route show default dev "$wan" | awk '$2 == "via" { print $3; exit }')
       if [ -n "$gw" ]; then
-        timeout ${probeTimeout} arping -q -c 1 -w ${toString ((hc.timeoutMs + 999) / 1000)} -I "$wan" "$gw" && healthy=1
+        if timeout ${probeTimeout} arping -q -c 1 -w ${toString ((hc.timeoutMs + 999) / 1000)} -I "$wan" "$gw"; then
+          healthy=1
+          probe_loss=0
+        else
+          probe_loss=1
+        fi
+        jq -n --arg target "$gw" --argjson loss "$probe_loss" --argjson ts "$now" \
+          '{timestamp: $ts, targets: [{target: $target, family: "ipv4", loss: $loss, rtt_seconds: null}]}' \
+          > ${escapeShellArg wanProbeJsonFile}.tmp \
+          && mv ${escapeShellArg wanProbeJsonFile}.tmp ${escapeShellArg wanProbeJsonFile}
       elif [ -n "$(ip -4 route show default dev "$wan")" ]; then
         # GOTCHA: point-to-point WANs (PPPoE) have no gateway to ARP for.
         healthy=1
       fi
     '' else ''
-      # Probe all targets in parallel so the check fits in one interval.
+      # Probe all targets in parallel so the check fits in one interval, while
+      # capturing per-target RTT and packet loss for Prometheus and timeline events.
+      probe_dir=$(mktemp -d /tmp/router-ha-probe.XXXXXX)
+      trap 'rm -rf "$probe_dir"' EXIT
+      idx=0
       pids=""
       for t in ${escapeShellArgs hc.targets}; do
-        ping -q -n -c 1 -W ${probeTimeout} -I "$wan" "$t" >/dev/null 2>&1 &
+        idx=$((idx + 1))
+        printf '%s\n' "$t" > "$probe_dir/$idx.target"
+        (
+          if ping -n -c 1 -W ${probeTimeout} -I "$wan" "$t" > "$probe_dir/$idx.out" 2>/dev/null; then
+            echo 0 > "$probe_dir/$idx.rc"
+          else
+            echo 1 > "$probe_dir/$idx.rc"
+          fi
+        ) &
         pids="$pids $!"
       done
       for p in $pids; do
-        wait "$p" && healthy=1
+        wait "$p" || true
       done
+
+      v4_total=0
+      v4_ok=0
+      v6_total=0
+      v6_ok=0
+      targets_json=""
+      i=1
+      while [ "$i" -le "$idx" ]; do
+        t=$(cat "$probe_dir/$i.target")
+        rc=$(cat "$probe_dir/$i.rc" 2>/dev/null || echo 1)
+        case "$t" in
+          *:*) fam="ipv6"; v6_total=$((v6_total + 1)) ;;
+          *) fam="ipv4"; v4_total=$((v4_total + 1)) ;;
+        esac
+        rtt_json="null"
+        if [ "$rc" = "0" ]; then
+          if [ "$fam" = "ipv6" ]; then
+            v6_ok=$((v6_ok + 1))
+          else
+            v4_ok=$((v4_ok + 1))
+          fi
+          rtt_ms=$(awk 'match($0, /time=[0-9.]+/) { print substr($0, RSTART + 5, RLENGTH - 5); exit }' "$probe_dir/$i.out" 2>/dev/null || true)
+          if [ -n "$rtt_ms" ]; then
+            rtt_json=$(awk -v ms="$rtt_ms" 'BEGIN { printf "%.6f", ms / 1000.0 }')
+          fi
+        fi
+        entry=$(jq -n --arg target "$t" --arg family "$fam" --argjson loss "$rc" --argjson rtt "$rtt_json" \
+          '{target: $target, family: $family, loss: $loss, rtt_seconds: $rtt}')
+        if [ -z "$targets_json" ]; then
+          targets_json="$entry"
+        else
+          targets_json="$targets_json,$entry"
+        fi
+        i=$((i + 1))
+      done
+      printf '{"timestamp":%s,"targets":[%s]}\n' "$now" "$targets_json" > ${escapeShellArg wanProbeJsonFile}.tmp
+      mv ${escapeShellArg wanProbeJsonFile}.tmp ${escapeShellArg wanProbeJsonFile}
+
+      ${if hc.requireAllFamilies then ''
+        v4_pass=1
+        v6_pass=1
+        [ "$v4_total" -gt 0 ] && [ "$v4_ok" -eq 0 ] && v4_pass=0
+        [ "$v6_total" -gt 0 ] && [ "$v6_ok" -eq 0 ] && v6_pass=0
+        if [ "$v4_pass" = 1 ] && [ "$v6_pass" = 1 ]; then
+          healthy=1
+        elif [ "$v6_pass" = 0 ] && [ "$v4_pass" = 1 ]; then
+          yield_reason="wan_ipv6_loss"
+        elif [ "$v4_pass" = 0 ] && [ "$v6_pass" = 1 ]; then
+          yield_reason="wan_ipv4_loss"
+        else
+          yield_reason="wan_health_loss"
+        fi
+      '' else ''
+        if [ $((v4_ok + v6_ok)) -gt 0 ]; then
+          healthy=1
+        elif [ "$v6_total" -gt 0 ] && [ "$v4_total" -eq 0 ]; then
+          yield_reason="wan_ipv6_loss"
+        elif [ "$v4_total" -gt 0 ] && [ "$v6_total" -eq 0 ]; then
+          yield_reason="wan_ipv4_loss"
+        fi
+      ''}
     ''}
 
     if [ "$healthy" = 1 ]; then
@@ -498,6 +833,7 @@ let
       if [ "$penalty" != 0 ]; then
         logger -t router-ha "WAN ${cfg.wan.interface} healthy again: restoring priority"
         set_penalty 0
+        rm -f ${escapeShellArg wanYieldReasonFile}
       fi
       exit 0
     fi
@@ -507,7 +843,9 @@ let
     if [ "$fails" -lt ${toString hc.failures} ] || [ "$penalty" = 1 ]; then
       exit 0
     fi
-    logger -t router-ha "WAN ${cfg.wan.interface} failed $fails checks: yielding to the peer"
+    logger -t router-ha "WAN ${cfg.wan.interface} failed $fails checks ($yield_reason): yielding to the peer"
+    set_yield_reason "$yield_reason"
+    ${emitHaEventScript} wan_yield --reason "$yield_reason" --interface "$wan" --details-file ${escapeShellArg wanProbeJsonFile} || true
     set_penalty 1
     exit 1
   '';
@@ -1121,11 +1459,23 @@ in
           example = [ "1.1.1.1" "9.9.9.9" ];
           description = ''
             Addresses pinged out of the WAN interface; the WAN is healthy if
-            any one answers. Empty (the default) ARPs the IPv4 default gateway
-            learned on the WAN instead, which catches a dead link, NIC or
-            lease without depending on remote hosts. With targets, an outage
-            beyond the ISP gateway also triggers failover, although the peer
-            usually shares that upstream.
+            any one answers (or at least one per configured address family when
+            `requireAllFamilies = true`). Empty (the default) ARPs the IPv4
+            default gateway learned on the WAN instead, which catches a dead
+            link, NIC or lease without depending on remote hosts. With targets,
+            an outage beyond the ISP gateway also triggers failover, although
+            the peer usually shares that upstream.
+          '';
+        };
+
+        requireAllFamilies = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            When both IPv4 and IPv6 addresses are listed in `targets`, require
+            at least one target in each configured address family to answer.
+            If IPv6-only upstream loss occurs while IPv4 still responds, the
+            node yields and records `wan_ipv6_loss` as the yield reason.
           '';
         };
 
@@ -1977,6 +2327,33 @@ in
                       self.end_headers()
                       self.wfile.write(body)
                       return
+                  if path in ("/metrics", "/metrics/"):
+                      try:
+                          local_data = ROUTERCTL.get_ha_data()
+                          peer_reachable = None
+                          peer_data = None
+                          pair_cfg = ROUTERCTL.read_pair_config()
+                          if pair_cfg.get("peer_address") or (pair_cfg.get("conntrack_sync") or {}).get("peer_address"):
+                              peer_reachable, peer_resp = ROUTERCTL.fetch_peer_ha(timeout=1.5)
+                              peer_data = peer_resp if peer_reachable else None
+                          body = ROUTERCTL.format_ha_prometheus_metrics(
+                              local_data,
+                              peer_data=peer_data,
+                              peer_reachable=peer_reachable,
+                          ).encode("utf-8")
+                          self.send_response(200)
+                          self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                          self.send_header("Content-Length", str(len(body)))
+                          self.end_headers()
+                          self.wfile.write(body)
+                      except Exception as exc:
+                          err = f"# collector error: {exc}\n".encode("utf-8")
+                          self.send_response(500)
+                          self.send_header("Content-Type", "text/plain; charset=utf-8")
+                          self.send_header("Content-Length", str(len(err)))
+                          self.end_headers()
+                          self.wfile.write(err)
+                      return
                   if path not in ("/v1/ha", "/v1/ha/"):
                       self.send_response(404)
                       self.end_headers()
@@ -2053,11 +2430,12 @@ in
             environment = {
               PAIR_STATUS_BIND = bindAddr;
               PAIR_STATUS_PORT = toString ps.port;
-              PAIR_STATUS_ALLOWED_PEERS = concatStringsSep "," [
+              PAIR_STATUS_ALLOWED_PEERS = concatStringsSep "," (unique [
                 effectivePeerAddr
+                bindAddr
                 "127.0.0.1"
                 "::1"
-              ];
+              ]);
             };
             serviceConfig = {
               ExecStart = "${pairStatusServer}/bin/router-ha-pair-status";
