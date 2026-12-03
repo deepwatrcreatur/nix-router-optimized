@@ -208,6 +208,28 @@ in
     dns_both = mod.evaluate_pair_readiness(both_dns_down_m, both_dns_down_b, True)
     assert dns_both["ready"] is False and "dns_lag" in dns_both["reasons"], dns_both
 
+    # Pair skew (router-bdw): visible in skew object, never blocks readiness
+    m_skew = make_node("router1", "master", 100, dns_type="Primary")
+    b_skew = make_node("router2", "backup", 90, dns_type="Secondary")
+    m_skew["policy_fingerprint"] = "a" * 64
+    b_skew["policy_fingerprint"] = "a" * 64
+    m_skew["generation"] = "/nix/store/gen-1"
+    b_skew["generation"] = "/nix/store/gen-1"
+    no_skew = mod.evaluate_pair_readiness(m_skew, b_skew, True)
+    assert no_skew["ready"] is True
+    assert no_skew["skew"]["detected"] is False
+    assert no_skew["skew"]["generation_mismatch"] is False
+    assert no_skew["skew"]["policy_mismatch"] is False
+
+    b_skew["generation"] = "/nix/store/gen-2"
+    b_skew["policy_fingerprint"] = "b" * 64
+    with_skew = mod.evaluate_pair_readiness(m_skew, b_skew, True)
+    assert with_skew["ready"] is True, f"intentional rolling skew must not block: {with_skew}"
+    assert with_skew["reasons"] == []
+    assert with_skew["skew"]["detected"] is True
+    assert with_skew["skew"]["generation_mismatch"] is True
+    assert with_skew["skew"]["policy_mismatch"] is True
+
     # Conntrackd stats parser checks
     i, e = mod.parse_conntrackd_cache_stats("cache:internal\tactive objects:\t\t 93\ncache:external\tactive objects:\t\t 3168\n")
     assert (i, e) == (93, 3168), (i, e)
@@ -217,4 +239,177 @@ in
     EOF
     touch "$out"
   '';
+
+  # Eval check (router-bdw): per-node fields leave policyFingerprint equal;
+  # any forward-policy change alters it.
+  router-ha-policy-fingerprint-eval =
+    let
+      mkNode =
+        {
+          hostName,
+          role,
+          priority,
+          wanNic,
+          lanNic,
+          mgmtNic,
+          lanIp,
+          peerLanIp,
+          syncLocalIp,
+          syncPeerIp,
+          keaRole,
+          peerName,
+          extraZonesPolicy ? [ ],
+          lanToWan ? true,
+        }:
+        (lib.nixosSystem {
+          system = pkgs.stdenv.hostPlatform.system;
+          modules = [
+            self.nixosModules.router-firewall
+            self.nixosModules.router-zones
+            self.nixosModules.router-kea
+            self.nixosModules.router-ha
+            {
+              nixpkgs.pkgs = pkgs;
+              system.stateVersion = "25.05";
+              networking.hostName = hostName;
+              services.router-firewall = {
+                enable = true;
+                wanInterfaces = [ wanNic ];
+                lanInterfaces = [ lanNic ];
+                managementInterfaces = [ mgmtNic ];
+                inherit lanToWan;
+              };
+              services.router-zones = {
+                enable = true;
+                zones = {
+                  wan.interfaces = [ wanNic ];
+                  lan.interfaces = [ lanNic ];
+                  mgmt.interfaces = [ mgmtNic ];
+                };
+                policies = [
+                  {
+                    fromZone = "lan";
+                    toZone = "wan";
+                    action = "accept";
+                  }
+                ] ++ extraZonesPolicy;
+              };
+              services.router-kea = {
+                enable = true;
+                exporter.enable = false;
+                dhcp4 = {
+                  interfaces = [ lanNic ];
+                  subnet = "10.0.10.0/24";
+                  gatewayAddress = "10.0.10.1";
+                  poolRanges = [
+                    {
+                      start = "10.0.10.100";
+                      end = "10.0.10.199";
+                    }
+                  ];
+                  ha = {
+                    enable = true;
+                    thisServerName = hostName;
+                    inherit peerName;
+                    mode = "hot-standby";
+                    role = keaRole;
+                    localAddress = lanIp;
+                    peerAddress = peerLanIp;
+                  };
+                };
+              };
+              services.router-ha = {
+                enable = true;
+                inherit role priority;
+                vrrpPasswordFile = "/run/secrets/vrrp";
+                virtualIp = "10.0.10.1/24";
+                vrrpInterface = lanNic;
+                unicastSrcIp = lanIp;
+                unicastPeers = [ peerLanIp ];
+                conntrackSync = {
+                  enable = true;
+                  interface = mgmtNic;
+                  localAddress = syncLocalIp;
+                  peerAddress = syncPeerIp;
+                };
+              };
+            }
+          ];
+        }).config.services.router-ha.policyFingerprint;
+
+      fpA = mkNode {
+        hostName = "elitedesk";
+        role = "master";
+        priority = 110;
+        wanNic = "enp1s0f1np1";
+        lanNic = "enp1s0f0np0";
+        mgmtNic = "eno1";
+        lanIp = "10.0.10.2";
+        peerLanIp = "10.0.10.3";
+        syncLocalIp = "192.168.100.2";
+        syncPeerIp = "192.168.100.3";
+        keaRole = "primary";
+        peerName = "router";
+      };
+
+      fpB = mkNode {
+        hostName = "router";
+        role = "backup";
+        priority = 100;
+        wanNic = "enp6s17";
+        lanNic = "enp6s16";
+        mgmtNic = "ens18";
+        lanIp = "10.0.10.3";
+        peerLanIp = "10.0.10.2";
+        syncLocalIp = "192.168.100.3";
+        syncPeerIp = "192.168.100.2";
+        keaRole = "secondary";
+        peerName = "elitedesk";
+      };
+
+      fpZoneForwardChanged = mkNode {
+        hostName = "router";
+        role = "backup";
+        priority = 100;
+        wanNic = "enp6s17";
+        lanNic = "enp6s16";
+        mgmtNic = "ens18";
+        lanIp = "10.0.10.3";
+        peerLanIp = "10.0.10.2";
+        syncLocalIp = "192.168.100.3";
+        syncPeerIp = "192.168.100.2";
+        keaRole = "secondary";
+        peerName = "elitedesk";
+        extraZonesPolicy = [
+          {
+            fromZone = "mgmt";
+            toZone = "wan";
+            action = "drop";
+          }
+        ];
+      };
+
+      fpFirewallForwardChanged = mkNode {
+        hostName = "router";
+        role = "backup";
+        priority = 100;
+        wanNic = "enp6s17";
+        lanNic = "enp6s16";
+        mgmtNic = "ens18";
+        lanIp = "10.0.10.3";
+        peerLanIp = "10.0.10.2";
+        syncLocalIp = "192.168.100.3";
+        syncPeerIp = "192.168.100.2";
+        keaRole = "secondary";
+        peerName = "elitedesk";
+        lanToWan = false;
+      };
+    in
+    assert builtins.stringLength fpA == 64;
+    assert fpA == fpB;
+    assert fpZoneForwardChanged != fpA;
+    assert fpFirewallForwardChanged != fpA;
+    pkgs.runCommand "router-ha-policy-fingerprint-eval" { } ''
+      echo "fpA=${fpA}" > "$out"
+    '';
 }

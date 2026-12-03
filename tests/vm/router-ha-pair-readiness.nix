@@ -214,11 +214,34 @@ mkRouterTest {
         assert data["peer"]["conntrack"]["available"] is True
         assert data["local"]["kea_ha"]["state"] == "hot-standby"
         assert data["peer"]["kea_ha"]["state"] == "hot-standby"
+        assert len(data["local"].get("policy_fingerprint") or "") == 64
+        assert data["local"]["policy_fingerprint"] == data["peer"]["policy_fingerprint"]
+        assert data["skew"]["policy_mismatch"] is False
 
         raw = router1.succeed("routerctl ha --pair --json")
         token = router1.succeed("cat /var/lib/private/technitium-dns-server/nix-router-api-token").strip()
         assert token not in raw, "routerctl ha --pair leaked Technitium API token"
         router1.succeed("routerctl ha --pair")
+
+    with subtest("pair skew: policy_fingerprint mismatch is visible without blocking readiness"):
+        # Bind-mount a modified pair.json on router2 simulating a rolling policy skew.
+        router2.succeed(
+            "jq '.policy_fingerprint = \"0000000000000000000000000000000000000000000000000000000000000000\"'"
+            " /etc/router-ha/pair.json > /tmp/skewed-pair.json"
+            " && mount --bind /tmp/skewed-pair.json /etc/router-ha/pair.json"
+        )
+        # Wait past the 1.5s pair-status TTL cache so router1 observes the skewed fingerprint.
+        router1.wait_until_succeeds(
+            "routerctl ha --pair --json | jq -e '.ready == true and .skew.detected == true and .skew.policy_mismatch == true'",
+            timeout=15,
+        )
+        human = router1.succeed("routerctl ha --pair")
+        assert "policy" in human and "mismatch" in human, human
+        router2.succeed("umount /etc/router-ha/pair.json && rm -f /tmp/skewed-pair.json")
+        router1.wait_until_succeeds(
+            "routerctl ha --pair --json | jq -e '.ready == true and .skew.policy_mismatch == false'",
+            timeout=15,
+        )
 
     with subtest("mutation 1: conntrackd stopped on BACKUP -> conntrack_stale"):
         router2.succeed("systemctl stop conntrackd.service")
