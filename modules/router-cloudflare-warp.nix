@@ -86,11 +86,12 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
         };
+        enableStrictShellChecks = true;
         script = ''
           set -euo pipefail
           WARP_CLI="${pkgs.cloudflare-warp}/bin/warp-cli"
 
-          for i in {1..15}; do
+          for _ in {1..15}; do
             if $WARP_CLI status >/dev/null 2>&1; then
               break
             fi

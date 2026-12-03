@@ -1948,6 +1948,7 @@ in
         RemainAfterExit = true;
       };
 
+      enableStrictShellChecks = true;
       script = ''
         ${apiTokenBootstrapScript}
       '';
@@ -1967,6 +1968,7 @@ in
         RemainAfterExit = true;
       };
 
+      enableStrictShellChecks = true;
       script = ''
         ${dhcpScopeScript}
       '';
@@ -1986,6 +1988,7 @@ in
         RemainAfterExit = true;
       };
 
+      enableStrictShellChecks = true;
       script = ''
         ${listenerSyncScript}
       '';
@@ -2010,6 +2013,7 @@ in
         RemainAfterExit = true;
       };
 
+      enableStrictShellChecks = true;
       script = ''
         ${ntpSyncScript}
       '';
@@ -2030,6 +2034,7 @@ in
         RemainAfterExit = true;
       };
 
+      enableStrictShellChecks = true;
       script = ''
         ${dhcpReservationScript}
       '';
@@ -2049,6 +2054,7 @@ in
         RemainAfterExit = true;
       };
 
+      enableStrictShellChecks = true;
       script = ''
         ${dnssecSyncScript}
       '';
@@ -2069,6 +2075,7 @@ in
         RemainAfterExit = true;
       };
 
+      enableStrictShellChecks = true;
       script = ''
         ${encryptedDnsSyncScript}
       '';
@@ -2092,6 +2099,7 @@ in
         RemainAfterExit = true;
       };
 
+      enableStrictShellChecks = true;
       script = ''
         ${rfc2136Script}
       '';
@@ -2132,6 +2140,7 @@ in
         RestartSec = "20s";
       };
 
+      enableStrictShellChecks = true;
       script = ''
         ${zoneReplicationScript}
       '';
@@ -2162,6 +2171,7 @@ in
         StateDirectory = "technitium-zone-replication";
         StateDirectoryMode = "0700";
       };
+      enableStrictShellChecks = true;
       script = ''
         ${zoneReplicationScript}
       '';

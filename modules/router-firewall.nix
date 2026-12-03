@@ -782,6 +782,7 @@ in
         Type = "oneshot";
         RemainAfterExit = true;
       };
+      enableStrictShellChecks = true;
       script =
         let
           flowIfaces =

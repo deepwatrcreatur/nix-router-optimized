@@ -1873,6 +1873,7 @@ in
         description = "Seed router HA runtime role state";
         wantedBy = [ "multi-user.target" ];
         before = [ "keepalived.service" ];
+        enableStrictShellChecks = true;
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
@@ -2158,6 +2159,7 @@ in
         after = [ "conntrackd.service" ];
         bindsTo = [ "conntrackd.service" ];
         wantedBy = [ "conntrackd.service" ];
+        enableStrictShellChecks = true;
         serviceConfig.Type = "oneshot";
         script = ''
           for delay in 5 10 15 30; do
@@ -2180,6 +2182,7 @@ in
         description = "Refresh conntrackd last-sync timestamp from live replication evidence";
         after = [ "conntrackd.service" ];
         bindsTo = [ "conntrackd.service" ];
+        enableStrictShellChecks = true;
         serviceConfig.Type = "oneshot";
         script = ''
           set -u
@@ -2249,6 +2252,7 @@ in
         # WHY: PartOf re-renders the secret whenever keepalived restarts, so a
         # rotated password file is picked up without a reboot.
         partOf = [ "keepalived.service" ];
+        enableStrictShellChecks = true;
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
