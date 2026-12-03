@@ -260,6 +260,10 @@ let
     inherit self lib pkgs;
   };
 
+  vmHaObservabilityCheck = import ./vm/router-ha-observability.nix {
+    inherit self lib pkgs;
+  };
+
   vmTechnitiumZoneHaCheck = import ./vm/router-technitium-zone-ha.nix {
     inherit self lib pkgs;
   };
@@ -294,6 +298,7 @@ in
   vm-router-ha-pair-readiness = vmHaPairReadinessCheck;
   vm-router-ha-handover = vmHaHandoverCheck;
   vm-router-ha-partition-guard = vmHaPartitionGuardCheck;
+  vm-router-ha-observability = vmHaObservabilityCheck;
   vm-router-apply = vmRouterApplyCheck;
   vm-router-hw-sensors = vmHwSensorsCheck;
   vm-router-security-hardened = vmSecurityHardenedCheck;

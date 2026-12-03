@@ -44,6 +44,7 @@ let
       };
       watchdog.pingUrlFile = "/run/secrets/hc";
       newDhcpDevices.enable = true;
+      haRules.enable = true;
     };
   };
   cfg =
@@ -102,11 +103,60 @@ in
     { services.router-alerting.enable = true; }
   ];
 
+  router-alerting-ha-scrape-eval = eval.mkNixosEvalCheck "router-alerting-ha-scrape" [
+    self.nixosModules.router-alerting
+    self.nixosModules.router-ha
+    {
+      services.prometheus.enable = true;
+      services.router-alerting = {
+        enable = true;
+        ntfy = {
+          enable = true;
+          urlFile = "/run/secrets/ntfy-url";
+        };
+      };
+      services.router-ha = {
+        enable = true;
+        role = "master";
+        virtualIp = "10.0.10.1/24";
+        vrrpInterface = "eth2";
+        vrrpPasswordFile = "/run/secrets/vrrp";
+        pairStatus = {
+          enable = true;
+          interface = "eth3";
+          bindAddress = "192.168.100.1";
+          peerAddress = "192.168.100.2";
+        };
+        conntrackSync = {
+          enable = true;
+          interface = "eth3";
+          localAddress = "192.168.100.1";
+          peerAddress = "192.168.100.2";
+        };
+      };
+    }
+    ({ config, ... }: {
+      assertions = [
+        {
+          assertion = lib.any (j: (j.job_name or "") == "router-ha" && (j.metrics_path or "") == "/metrics") config.services.prometheus.scrapeConfigs;
+          message = "router-ha.pairStatus must register a Prometheus scrape job for /metrics when Prometheus is enabled.";
+        }
+        {
+          assertion = config.systemd.timers ? conntrackd-sync-heartbeat && config.systemd.services ? conntrackd-sync-heartbeat;
+          message = "conntrackSync must install conntrackd-sync-heartbeat to refresh conntrack-last-sync continuously.";
+        }
+      ];
+    })
+  ];
+
   # Exercises the generated configs and scripts, not just their evaluation.
   router-alerting-runtime = pkgs.runCommand "router-alerting-runtime" {
-    nativeBuildInputs = [ pkgs.prometheus-alertmanager pkgs.kea pkgs.python3 pkgs.jq pkgs.curl pkgs.coreutils pkgs.gnugrep ];
+    nativeBuildInputs = [ (pkgs.prometheus.cli or pkgs.prometheus) pkgs.prometheus-alertmanager pkgs.kea pkgs.python3 pkgs.jq pkgs.curl pkgs.coreutils pkgs.gnugrep ];
   } ''
     set -euo pipefail
+    echo "== promtool check rules (HA alert rules)"
+    promtool check rules ${cfg.services.router-alerting.haRules.ruleFile}
+
     echo "== amtool"
     amtool check-config ${amConfig}
 

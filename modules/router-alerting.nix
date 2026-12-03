@@ -9,6 +9,9 @@ with lib;
 
 let
   cfg = config.services.router-alerting;
+  haMetrics = import ./lib/ha-metrics.nix;
+  m = haMetrics.metrics;
+  a = haMetrics.alerts;
   amAddress = "127.0.0.1:${toString cfg.alertmanagerPort}";
   credDir = "/run/credentials/alertmanager.service";
 
@@ -166,6 +169,78 @@ let
       }
     ];
   });
+
+  # WHY: Prometheus rule expressions reference the canonical metric names from
+  # modules/lib/ha-metrics.nix so exporter, alert rules, and eval tests never drift.
+  haAlertRules = pkgs.writeText "router-alerting-ha.rules.yml" (builtins.toJSON {
+    groups = [
+      {
+        name = "router-ha";
+        rules = [
+          {
+            alert = a.dualMaster;
+            expr = ''sum(${m.vrrpRole}{role="master"}) > 1 or ${m.dualMaster} == 1'';
+            for = "15s";
+            labels.severity = "critical";
+            annotations = {
+              summary = "HA split-brain: multiple routers report VRRP MASTER";
+              description = "Both routers believe they are VRRP MASTER (dual MASTER detected). Check VRRP path and partitionGuard state immediately.";
+            };
+          }
+          {
+            alert = a.peerDown;
+            expr = "${m.peerReachable} == 0";
+            for = "1m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "HA peer unreachable over out-of-band pairStatus";
+              description = "Router {{ $labels.host }} cannot reach its HA peer over pairStatus for more than 1 minute.";
+            };
+          }
+          {
+            alert = a.wanPinned;
+            expr = "${m.wanPinned} == 1";
+            for = "1m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "HA WAN health check pinned router priority low";
+              description = "Router {{ $labels.host }} yielded MASTER due to WAN health probe failure and is currently priority-pinned.";
+            };
+          }
+          {
+            alert = a.conntrackSyncStale;
+            expr = "${m.conntrackSyncAgeSeconds} > ${toString cfg.haRules.conntrackSyncStaleSec}";
+            for = "2m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "HA conntrackd state synchronization is stale";
+              description = "Last confirmed conntrackd sync on {{ $labels.host }} is older than ${toString cfg.haRules.conntrackSyncStaleSec}s.";
+            };
+          }
+          {
+            alert = a.keaPartnerDown;
+            expr = "${m.keaPartnerDown} == 1";
+            for = "1m";
+            labels.severity = "critical";
+            annotations = {
+              summary = "Kea DHCP HA entered partner-down state";
+              description = "Kea DHCPv4 HA on {{ $labels.host }} reports partner-down; failover peer is not synchronizing leases.";
+            };
+          }
+          {
+            alert = a.partitionGuardActive;
+            expr = "${m.partitionGuardActive} == 1";
+            for = "0s";
+            labels.severity = "critical";
+            annotations = {
+              summary = "HA partition guard latched FAULT safe mode";
+              description = "Router {{ $labels.host }} detected VRRP loss while its peer is still MASTER and refused WAN takeover.";
+            };
+          }
+        ];
+      }
+    ];
+  });
 in
 {
   options.services.router-alerting = {
@@ -301,6 +376,30 @@ in
         description = "How long a new-device alert stays active before it expires.";
       };
     };
+
+    haRules = {
+      enable = mkOption {
+        type = types.bool;
+        default = config.services.router-ha.enable or false;
+        defaultText = literalExpression "config.services.router-ha.enable or false";
+        description = ''
+          Install Prometheus alert rules for HA pairs: dual MASTER, peer down,
+          WAN priority-pinned, conntrackd sync stale, Kea partner-down, and
+          partition guard active.
+        '';
+      };
+      conntrackSyncStaleSec = mkOption {
+        type = types.ints.positive;
+        default = 120;
+        description = "Threshold in seconds before RouterHaConntrackSyncStale fires.";
+      };
+      ruleFile = mkOption {
+        type = types.package;
+        internal = true;
+        readOnly = true;
+        description = "Generated Prometheus HA alert rules file (for promtool/eval checks).";
+      };
+    };
   };
 
   config = mkIf cfg.enable (mkMerge [
@@ -324,10 +423,14 @@ in
         }
       ];
 
+      services.router-alerting.haRules.ruleFile = haAlertRules;
+
       services.prometheus = {
         globalConfig.external_labels.host = mkDefault config.networking.hostName;
         alertmanagers = [ { static_configs = [ { targets = [ amAddress ]; } ]; } ];
-        ruleFiles = optional (cfg.watchdog.pingUrlFile != null) watchdogRules;
+        ruleFiles =
+          optional (cfg.watchdog.pingUrlFile != null) watchdogRules
+          ++ optional cfg.haRules.enable haAlertRules;
         alertmanager = {
           enable = true;
           listenAddress = "127.0.0.1";
