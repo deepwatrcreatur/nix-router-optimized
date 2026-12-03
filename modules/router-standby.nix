@@ -29,15 +29,18 @@ let
   activeExclusive = attrNames (filterAttrs (_: enabled) exclusiveServices);
 
   networks = config.systemd.network.networks;
+  # GOTCHA: networkd accepts strings ("yes", "no", "ipv4") as well as booleans;
+  # same truthiness as router-ha's RA detection.
+  isTrue = v: v == true || builtins.elem v [ "yes" "true" "on" "1" "ipv4" "ipv6" ];
   # Networks that hand out addresses or prefixes, or advertise a router.
   announcing = attrNames (
     filterAttrs (
       name: network:
       !(elem name cfg.wanNetworks)
       && (
-        (network.networkConfig.IPv6SendRA or false)
-        || (network.networkConfig.DHCPServer or false)
-        || (network.networkConfig.DHCPPrefixDelegation or false)
+        isTrue (network.networkConfig.IPv6SendRA or false)
+        || isTrue (network.networkConfig.DHCPServer or false)
+        || isTrue (network.networkConfig.DHCPPrefixDelegation or false)
       )
     ) networks
   );

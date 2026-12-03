@@ -68,6 +68,21 @@ in
         }
       ]);
 
+  # networkd's string forms: "no" is accepted, "yes" is refused.
+  router-standby-string-values-eval = check "router-standby-string-values" (standby {
+    extra.systemd.network.networks."30-extra" = {
+      matchConfig.Name = "extra0";
+      networkConfig = { IPv6SendRA = "no"; DHCPServer = "no"; DHCPPrefixDelegation = "no"; };
+    };
+  }) (_: [ ]);
+
+  router-standby-string-ra-fails-eval = fails "router-standby-string-ra" "networks 30-extra send RAs" (standby {
+    extra.systemd.network.networks."30-extra" = {
+      matchConfig.Name = "extra0";
+      networkConfig.IPv6SendRA = "yes";
+    };
+  });
+
   router-standby-kea-fails-eval = fails "router-standby-kea" "must not enable services.router-kea" (standby {
     extra.services.router-kea = {
       enable = true;
