@@ -35,8 +35,6 @@
     forwarding-recovered timestamps written after MASTER promotion.
   - `transitions.json`: cumulative VRRP transition counters and last-transition
     timestamps keyed by `role` and `reason`.
-  - `metrics.prom`: rendered Prometheus exposition file updated on HA events
-    and WAN probes.
   - `/etc/router-ha/pair.json`: static pair metadata (`peer_address`,
     `pair_status_port`, etc.) rendered at activation time and read by
     `routerctl ha --pair`.
@@ -56,7 +54,6 @@ in
     wanProbeJson = "${runtimeDir}/wan-probe.json";
     recoveryJson = "${runtimeDir}/recovery.json";
     transitionsJson = "${runtimeDir}/transitions.json";
-    metricsProm = "${runtimeDir}/metrics.prom";
     conntrackLastSync = "${runtimeDir}/conntrack-last-sync";
     handoverUntil = "${runtimeDir}/handover-until";
     handoverYieldUntil = "${runtimeDir}/handover-yield-until";

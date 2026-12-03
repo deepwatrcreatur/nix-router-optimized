@@ -108,7 +108,6 @@ in
             "HA_WAN_PROBE_JSON_FILE": state["files"]["wanProbeJson"],
             "HA_RECOVERY_JSON_FILE": state["files"]["recoveryJson"],
             "HA_TRANSITIONS_JSON_FILE": state["files"]["transitionsJson"],
-            "HA_METRICS_PROM_FILE": state["files"]["metricsProm"],
             "HA_CONNTRACK_LAST_SYNC_FILE": state["files"]["conntrackLastSync"],
             "HA_HANDOVER_UNTIL_FILE": state["files"]["handoverUntil"],
             "HA_HANDOVER_YIELD_FILE": state["files"]["handoverYieldUntil"],

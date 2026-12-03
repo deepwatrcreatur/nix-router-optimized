@@ -2056,6 +2056,52 @@ in
         '';
       };
 
+      # WHY: conntrackd-resync only runs 4 times at boot. Continuously refresh
+      # /run/router-ha/conntrack-last-sync from live replication traffic (with a
+      # lightweight `conntrackd -n` probe on idle links) so staleness alerts only
+      # fire when peer replication genuinely stops.
+      systemd.services.conntrackd-sync-heartbeat = {
+        description = "Refresh conntrackd last-sync timestamp from live replication evidence";
+        after = [ "conntrackd.service" ];
+        bindsTo = [ "conntrackd.service" ];
+        serviceConfig.Type = "oneshot";
+        script = ''
+          set -u
+          pkt_file=${escapeShellArg "${runtimeDir}/conntrack-pkt-count"}
+          sync_file=${escapeShellArg "${runtimeDir}/conntrack-last-sync"}
+          read_recv() {
+            ${cts.package}/bin/conntrackd -C ${conntrackdConf} -s network 2>/dev/null \
+              | ${pkgs.gawk}/bin/awk '/packets recv/ { print $NF; exit }'
+          }
+          prev_recv=$(${pkgs.coreutils}/bin/cat "$pkt_file" 2>/dev/null || echo 0)
+          cur_recv=$(read_recv || true)
+          [ -n "$cur_recv" ] || exit 0
+          if [ "$cur_recv" -le "$prev_recv" ]; then
+            ${pkgs.coreutils}/bin/timeout 10 ${cts.package}/bin/conntrackd -C ${conntrackdConf} -n >/dev/null 2>&1 || true
+            ${pkgs.coreutils}/bin/sleep 1
+            cur_recv=$(read_recv || true)
+            [ -n "$cur_recv" ] || exit 0
+          fi
+          ${pkgs.coreutils}/bin/install -d -m 0755 ${escapeShellArg runtimeDir}
+          if [ "$cur_recv" -gt "$prev_recv" ]; then
+            ${pkgs.coreutils}/bin/date +%s > "$sync_file.tmp"
+            ${pkgs.coreutils}/bin/mv -f "$sync_file.tmp" "$sync_file"
+          fi
+          ${pkgs.coreutils}/bin/printf '%s\n' "$cur_recv" > "$pkt_file.tmp"
+          ${pkgs.coreutils}/bin/mv -f "$pkt_file.tmp" "$pkt_file"
+        '';
+      };
+
+      systemd.timers.conntrackd-sync-heartbeat = {
+        description = "Periodically verify conntrackd peer replication";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnBootSec = "45s";
+          OnUnitActiveSec = "30s";
+          Unit = "conntrackd-sync-heartbeat.service";
+        };
+      };
+
       # WHY: keepalived's MASTER transition commits through conntrackd's socket.
       systemd.services.keepalived.wants = [ "conntrackd.service" ];
       systemd.services.keepalived.after = [ "conntrackd.service" ];
@@ -2451,6 +2497,22 @@ in
               RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK" ];
             };
           };
+
+          # WHY: Automatically register the local /metrics endpoint with
+          # Prometheus whenever both pairStatus and Prometheus are enabled so
+          # router-alerting HA rules always have live series to evaluate.
+          services.prometheus.scrapeConfigs = mkIf (config.services.prometheus.enable or false) [
+            {
+              job_name = "router-ha";
+              metrics_path = "/metrics";
+              scrape_interval = "15s";
+              static_configs = [
+                {
+                  targets = [ "${if hasInfix ":" bindAddr then "[${bindAddr}]" else bindAddr}:${toString ps.port}" ];
+                }
+              ];
+            }
+          ];
 
           networking.firewall.extraInputRules = mkIf (
             !(hasRouterFirewall && (config.services.router-firewall.enable or false))
