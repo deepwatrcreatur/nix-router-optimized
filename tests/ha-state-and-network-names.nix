@@ -108,6 +108,7 @@ in
             "HA_WAN_PROBE_JSON_FILE": state["files"]["wanProbeJson"],
             "HA_RECOVERY_JSON_FILE": state["files"]["recoveryJson"],
             "HA_TRANSITIONS_JSON_FILE": state["files"]["transitionsJson"],
+            "HA_PEER_SERVICES_JSON_FILE": state["files"]["peerServicesJson"],
             "HA_CONNTRACK_LAST_SYNC_FILE": state["files"]["conntrackLastSync"],
             "HA_HANDOVER_UNTIL_FILE": state["files"]["handoverUntil"],
             "HA_HANDOVER_YIELD_FILE": state["files"]["handoverYieldUntil"],
@@ -122,11 +123,21 @@ in
         # Verify every canonical metric name in modules/lib/ha-metrics.nix is
         # emitted by format_ha_prometheus_metrics() and referenced by alert rules.
         sample_local = {
+            "node": "router1",
             "vrrp": {
                 "available": True,
                 "role": "master",
                 "wan_health_pinned": True,
                 "partition_guard_active": True,
+            },
+            "services": {
+                "pangolin": {
+                    "name": "pangolin",
+                    "unit": "pangolin.service",
+                    "ha_class": "preferred-node-only",
+                    "preferred_node": "router1",
+                    "active": True,
+                },
             },
             "conntrack": {"available": True, "last_sync_age_seconds": 12},
             "kea_ha": {"configured": True, "available": True, "state": "partner-down"},
@@ -171,7 +182,7 @@ in
         expected_alerts = set(metrics_cfg["alerts"].values())
         assert rule_names == expected_alerts, f"HA alert rules mismatch: got {rule_names}, expected {expected_alerts}"
         all_exprs = " ".join(r["expr"] for r in rules)
-        for alert_metric_key in ("vrrpRole", "dualMaster", "peerReachable", "wanPinned", "conntrackSyncAgeSeconds", "keaPartnerDown", "partitionGuardActive"):
+        for alert_metric_key in ("vrrpRole", "dualMaster", "peerReachable", "wanPinned", "conntrackSyncAgeSeconds", "keaPartnerDown", "partitionGuardActive", "preferredNodeServiceUp"):
             mname = metrics_cfg["metrics"][alert_metric_key]
             assert mname in all_exprs, f"HA alert rules do not reference canonical metric {mname}"
         PY

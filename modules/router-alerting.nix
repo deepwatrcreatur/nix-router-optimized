@@ -237,6 +237,16 @@ let
               description = "Router {{ $labels.host }} detected VRRP loss while its peer is still MASTER and refused WAN takeover.";
             };
           }
+          {
+            alert = a.preferredNodeServiceUnavailable;
+            expr = "${m.preferredNodeServiceUp} == 0";
+            for = "1m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "Preferred-node HA service {{ $labels.service }} is unavailable";
+              description = "Preferred-node-only service {{ $labels.service }} (pinned to {{ $labels.preferred_node }}) is down because its preferred node is unreachable or the unit is inactive.";
+            };
+          }
         ];
       }
     ];

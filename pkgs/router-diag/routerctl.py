@@ -518,6 +518,7 @@ HA_WAN_YIELD_REASON_FILE = "/run/router-ha/wan-yield-reason"
 HA_WAN_PROBE_JSON_FILE = "/run/router-ha/wan-probe.json"
 HA_RECOVERY_JSON_FILE = "/run/router-ha/recovery.json"
 HA_TRANSITIONS_JSON_FILE = "/run/router-ha/transitions.json"
+HA_PEER_SERVICES_JSON_FILE = "/run/router-ha/peer-services.json"
 HA_EVENT_SYSLOG_TAG = "router-ha-event"
 KEA_DHCP4_SOCKET = "/run/kea/dhcp4.sock"
 KEA_DHCP4_LEASES = "/var/lib/kea/dhcp4.leases"
@@ -824,6 +825,121 @@ def read_json_file(path):
         return None
 
 
+def get_ha_services(pair_cfg, local_node):
+    """Collect local unit status for classified HA services from pair.json."""
+    raw_classes = pair_cfg.get("service_classes")
+    if not isinstance(raw_classes, dict):
+        return {}
+    services = {}
+    for name, info in sorted(raw_classes.items()):
+        if not isinstance(info, dict):
+            continue
+        unit = info.get("unit") or (name if name.endswith(".service") else f"{name}.service")
+        ha_class = info.get("ha_class") or "single-active"
+        pref = info.get("preferred_node")
+        services[name] = {
+            "name": name,
+            "unit": unit,
+            "ha_class": ha_class,
+            "preferred_node": pref,
+            "description": info.get("description") or "",
+            "active": unit_active(unit),
+            "hosted_here": (pref == local_node) if ha_class == "preferred-node-only" else True,
+        }
+    return services
+
+
+def _cache_peer_services(peer_services):
+    """Best-effort cache of peer HA service classifications for outage reporting."""
+    if not isinstance(peer_services, dict) or not peer_services:
+        return
+    sanitized = {}
+    for name, info in peer_services.items():
+        if not isinstance(info, dict):
+            continue
+        sanitized[name] = {
+            "name": name,
+            "unit": info.get("unit"),
+            "ha_class": info.get("ha_class"),
+            "preferred_node": info.get("preferred_node"),
+            "description": info.get("description") or "",
+        }
+    if not sanitized:
+        return
+    try:
+        write_atomic(HA_PEER_SERVICES_JSON_FILE, json.dumps(sanitized, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
+def evaluate_ha_services(local, peer, peer_reachable):
+    """Evaluate pair-wide availability for gateway-ha, single-active, and preferred-node-only services."""
+    local_node = local.get("node") or "local"
+    peer_node = (peer.get("node") if isinstance(peer, dict) else None) or "peer"
+    raw_local_svcs = local.get("services")
+    local_svcs: dict[str, Any] = raw_local_svcs if isinstance(raw_local_svcs, dict) else {}
+    raw_peer_svcs = peer.get("services") if (peer_reachable and isinstance(peer, dict)) else None
+    peer_svcs: dict[str, Any] = raw_peer_svcs if isinstance(raw_peer_svcs, dict) else {}
+    if peer_reachable and peer_svcs:
+        _cache_peer_services(peer_svcs)
+    cached_peer_svcs: dict[str, Any] = {}
+    if not peer_reachable:
+        loaded = read_json_file(HA_PEER_SERVICES_JSON_FILE)
+        if isinstance(loaded, dict):
+            cached_peer_svcs = loaded
+
+    all_names = sorted(set(local_svcs.keys()) | set(peer_svcs.keys()) | set(cached_peer_svcs.keys()))
+    result = {}
+    for name in all_names:
+        l_info = local_svcs.get(name)
+        p_info = peer_svcs.get(name)
+        c_info = cached_peer_svcs.get(name)
+        meta = l_info or p_info or c_info or {}
+        ha_class = meta.get("ha_class") or "single-active"
+        unit = meta.get("unit") or f"{name}.service"
+        pref = meta.get("preferred_node")
+        local_active = bool(l_info.get("active")) if isinstance(l_info, dict) else False
+        peer_active = bool(p_info.get("active")) if isinstance(p_info, dict) else False
+
+        available = False
+        reason = None
+        if ha_class == "preferred-node-only":
+            if pref == local_node:
+                available = local_active
+                if not available:
+                    reason = f"preferred-node service {name} ({unit}) is inactive on {local_node}"
+            elif peer_reachable and pref == peer_node:
+                available = peer_active
+                if not available:
+                    reason = f"preferred-node service {name} ({unit}) is inactive on {peer_node}"
+            elif not peer_reachable:
+                available = False
+                reason = f"preferred-node service {name} ({unit}) is unavailable: preferred node {pref} is unreachable"
+            else:
+                available = False
+                reason = f"preferred-node service {name} ({unit}) preferred node {pref} does not match local ({local_node}) or peer ({peer_node})"
+        elif ha_class == "gateway-ha":
+            available = local_active or (peer_reachable and peer_active)
+            if not available:
+                reason = f"gateway-ha service {name} ({unit}) is inactive on all reachable nodes"
+        else:
+            available = local_active or (peer_reachable and peer_active)
+            if not available:
+                reason = f"single-active service {name} ({unit}) is inactive on all reachable nodes"
+
+        result[name] = {
+            "name": name,
+            "unit": unit,
+            "ha_class": ha_class,
+            "preferred_node": pref,
+            "local_active": local_active,
+            "peer_active": peer_active if peer_reachable else None,
+            "available": available,
+            "reason": reason,
+        }
+    return result
+
+
 def get_ha_data():
     import socket
     import time
@@ -873,15 +989,17 @@ def get_ha_data():
             "handover_until": handover_until,
             "partition_guard_active": os.path.exists(HA_PARTITION_GUARD_FILE),
         }
+    node_name = pair_cfg.get("node_name") or socket.gethostname()
     return {
         "schema_version": SCHEMA_VERSION,
-        "node": pair_cfg.get("node_name") or socket.gethostname(),
+        "node": node_name,
         "generation": get_running_generation(),
         "vrrp": vrrp,
         "wan": wan,
         "wan_probe": read_json_file(HA_WAN_PROBE_JSON_FILE),
         "recovery": read_json_file(HA_RECOVERY_JSON_FILE),
         "transitions": read_json_file(HA_TRANSITIONS_JSON_FILE),
+        "services": get_ha_services(pair_cfg, node_name),
         "conntrack": conntrack,
         "kea_ha": kea_ha,
         "dns": dns,
@@ -1077,6 +1195,15 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
                 if ls is None or ps is None or ls != ps:
                     fail("dns_lag", "pair", f"zone {zname} SOA serial mismatch (local={ls}, peer={ps})")
 
+    services_eval = evaluate_ha_services(local, peer, peer_reachable)
+    for svc_name, svc in services_eval.items():
+        if svc.get("ha_class") == "preferred-node-only" and not svc.get("available"):
+            fail(
+                "preferred_node_service_unavailable",
+                svc.get("preferred_node") or "pair",
+                svc.get("reason") or f"preferred-node service {svc_name} is unavailable",
+            )
+
     reasons = list(dict.fromkeys(c["code"] for c in checks))
     return {
         "schema_version": SCHEMA_VERSION,
@@ -1084,6 +1211,7 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
         "reasons": reasons,
         "checks": checks,
         "peer_reachable": peer_reachable,
+        "services": services_eval,
         "local": local,
         "peer": peer,
     }
@@ -1454,6 +1582,20 @@ def format_ha_prometheus_metrics(data, peer_data=None, peer_reachable=None):
             lines.append("# TYPE router_ha_forwarding_recovery_duration_seconds gauge")
             lines.extend(rec_dur_lines)
 
+    services_eval = evaluate_ha_services(data, peer_data, bool(peer_reachable))
+    pref_lines = []
+    for svc_name, svc in sorted(services_eval.items()):
+        if svc.get("ha_class") == "preferred-node-only":
+            pref_node = _prom_escape(svc.get("preferred_node") or "unknown")
+            up_val = 1 if svc.get("available") else 0
+            pref_lines.append(
+                f'router_ha_preferred_node_service_up{{service="{_prom_escape(svc_name)}",preferred_node="{pref_node}"}} {up_val}'
+            )
+    if pref_lines:
+        lines.append("# HELP router_ha_preferred_node_service_up 1 when a preferred-node-only HA service is active on its preferred node, 0 otherwise.")
+        lines.append("# TYPE router_ha_preferred_node_service_up gauge")
+        lines.extend(pref_lines)
+
     return "\n".join(lines) + "\n"
 
 
@@ -1564,6 +1706,13 @@ def cmd_ha(args):
             ct_str = f"ext={ct.get('external_cache_entries')} age={ct.get('last_sync_age_seconds')}s" if ct.get("available") else "off/unavail"
             kea_str = k.get("state") if k.get("available") else "off/unavail"
             print(f"  {label:<12} {node_data.get('node', '?')} role={role} prio={prio} conntrack=({ct_str}) kea={kea_str}")
+        svcs = data.get("services") or {}
+        if svcs:
+            print("  Services:")
+            for sname, sinfo in sorted(svcs.items()):
+                avail_str = f"{GREEN}available{NC}" if sinfo.get("available") else f"{RED}unavailable{NC}"
+                pref_str = f" preferred={sinfo['preferred_node']}" if sinfo.get("preferred_node") else ""
+                print(f"    - {sname:<22} class={sinfo.get('ha_class')}{pref_str} status={avail_str}")
         return 0
 
     data = get_ha_data()

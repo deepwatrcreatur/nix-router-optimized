@@ -188,6 +188,10 @@ let
   haStateAndNetworkNamesChecks = import ./ha-state-and-network-names.nix {
     inherit self lib pkgs nixpkgs system;
   };
+
+  routerHaServiceClassesChecks = import ./router-ha-service-classes.nix {
+    inherit self lib eval;
+  };
   routerOptimizationsChecks = import ./router-optimizations.nix {
     inherit self lib eval;
   };
@@ -264,6 +268,10 @@ let
     inherit self lib pkgs;
   };
 
+  vmHaServiceClassesCheck = import ./vm/router-ha-service-classes.nix {
+    inherit self lib pkgs;
+  };
+
   vmTechnitiumZoneHaCheck = import ./vm/router-technitium-zone-ha.nix {
     inherit self lib pkgs;
   };
@@ -299,6 +307,7 @@ in
   vm-router-ha-handover = vmHaHandoverCheck;
   vm-router-ha-partition-guard = vmHaPartitionGuardCheck;
   vm-router-ha-observability = vmHaObservabilityCheck;
+  vm-router-ha-service-classes = vmHaServiceClassesCheck;
   vm-router-apply = vmRouterApplyCheck;
   vm-router-hw-sensors = vmHwSensorsCheck;
   vm-router-security-hardened = vmSecurityHardenedCheck;
@@ -476,6 +485,7 @@ in
 // routerHaHandoverChecks
 // routerctlUnitChecks
 // haStateAndNetworkNamesChecks
+// routerHaServiceClassesChecks
 // routerNdppdChecks
 // routerOptimizationsChecks
 // routerAssertionsChecks

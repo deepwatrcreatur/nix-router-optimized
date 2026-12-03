@@ -35,6 +35,9 @@
     forwarding-recovered timestamps written after MASTER promotion.
   - `transitions.json`: cumulative VRRP transition counters and last-transition
     timestamps keyed by `role` and `reason`.
+  - `peer-services.json`: cached peer HA service classification inventory saved
+    from the last reachable `pairStatus` poll so preferred-node-only services
+    declared only on the peer are still reported unavailable after peer failure.
   - `/etc/router-ha/pair.json`: static pair metadata (`peer_address`,
     `pair_status_port`, etc.) rendered at activation time and read by
     `routerctl ha --pair`.
@@ -54,6 +57,7 @@ in
     wanProbeJson = "${runtimeDir}/wan-probe.json";
     recoveryJson = "${runtimeDir}/recovery.json";
     transitionsJson = "${runtimeDir}/transitions.json";
+    peerServicesJson = "${runtimeDir}/peer-services.json";
     conntrackLastSync = "${runtimeDir}/conntrack-last-sync";
     handoverUntil = "${runtimeDir}/handover-until";
     handoverYieldUntil = "${runtimeDir}/handover-yield-until";
