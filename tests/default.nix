@@ -272,6 +272,10 @@ let
     inherit self lib pkgs;
   };
 
+  vmHaVpnFailoverCheck = import ./vm/router-ha-vpn-failover.nix {
+    inherit self lib pkgs;
+  };
+
   vmTechnitiumZoneHaCheck = import ./vm/router-technitium-zone-ha.nix {
     inherit self lib pkgs;
   };
@@ -308,6 +312,7 @@ in
   vm-router-ha-partition-guard = vmHaPartitionGuardCheck;
   vm-router-ha-observability = vmHaObservabilityCheck;
   vm-router-ha-service-classes = vmHaServiceClassesCheck;
+  vm-router-ha-vpn-failover = vmHaVpnFailoverCheck;
   vm-router-apply = vmRouterApplyCheck;
   vm-router-hw-sensors = vmHwSensorsCheck;
   vm-router-security-hardened = vmSecurityHardenedCheck;
