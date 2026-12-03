@@ -225,6 +225,10 @@ let
     inherit self lib pkgs;
   };
 
+  vmHaPppoeCheck = import ./vm/router-ha-pppoe.nix {
+    inherit self lib pkgs;
+  };
+
   vmHaWanHealthCheck = import ./vm/router-ha-wan-health.nix {
     inherit self lib pkgs;
   };
@@ -293,6 +297,60 @@ in
   vm-router-kea-ha = vmKeaHaCheck;
   vm-router-kea-ha-hot-standby = vmKeaHaHotStandbyCheck;
   vm-router-ha-wan-failover = vmHaWanFailoverCheck;
+  vm-router-ha-pppoe = vmHaPppoeCheck;
+
+  router-pppoe-ha-eval = eval.mkNixosEvalCheck "router-pppoe-ha-eval" [
+    self.nixosModules.router-networking
+    self.nixosModules.router-pppoe
+    self.nixosModules.router-ha
+    (
+      { config, ... }:
+      {
+        services.router-networking = {
+          enable = true;
+          waitOnline = false;
+          routedInterfaces.lan = {
+            device = "eth2";
+            ipv4Address = "10.0.10.2/24";
+          };
+        };
+        services.router-pppoe = {
+          enable = true;
+          peerName = "wan";
+          interfaceName = "ppp0";
+          physicalDevice = "eth1";
+          username = "isp-user";
+          ha.singleActiveOwner = true;
+        };
+        services.router-ha = {
+          enable = true;
+          role = "backup";
+          vrrpPasswordFile = "/run/secrets/vrrp";
+          virtualIp = "10.0.10.1/24";
+          vrrpInterface = "eth2";
+          routerAdvertisements.mode = "vrrp-owner";
+        };
+        assertions = [
+          {
+            assertion = lib.elem "pppd-wan.service" config.services.router-ha.singleActiveUnits;
+            message = "router-pppoe.ha.singleActiveOwner must register pppd-wan.service in singleActiveUnits";
+          }
+          {
+            assertion = !config.services.pppd.peers.wan.autostart;
+            message = "router-pppoe.ha.singleActiveOwner must disable pppd peer autostart";
+          }
+          {
+            assertion = config.systemd.services.pppd-wan.wantedBy == [ ];
+            message = "router-pppoe.ha.singleActiveOwner must clear pppd-wan.service wantedBy";
+          }
+          {
+            assertion = lib.hasInfix "plugin pppoe.so eth1" config.services.pppd.peers.wan.config;
+            message = "router-pppoe must use ppp >= 2.5 plugin pppoe.so";
+          }
+        ];
+      }
+    )
+  ];
   vm-router-ha-pair = vmHaPairCheck;
   vm-router-ha-conntrack-sync = vmHaConntrackSyncCheck;
   vm-router-ha-pair-readiness = vmHaPairReadinessCheck;
