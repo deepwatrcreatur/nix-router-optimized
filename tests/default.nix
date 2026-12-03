@@ -196,6 +196,10 @@ let
     inherit self lib eval pkgs nixpkgs;
   };
 
+  routerStandbyChecks = import ./router-standby.nix {
+    inherit self lib eval;
+  };
+
   routerOptimizationsChecks = import ./router-optimizations.nix {
     inherit self lib eval;
   };
@@ -265,6 +269,9 @@ let
   };
 
   vmHaHandoverCheck = import ./vm/router-ha-handover.nix {
+    inherit self lib pkgs;
+  };
+  vmStandbyCheck = import ./vm/router-standby.nix {
     inherit self lib pkgs;
   };
 
@@ -371,6 +378,7 @@ in
   vm-router-ha-conntrack-sync = vmHaConntrackSyncCheck;
   vm-router-ha-pair-readiness = vmHaPairReadinessCheck;
   vm-router-ha-handover = vmHaHandoverCheck;
+  vm-router-standby = vmStandbyCheck;
   vm-router-ha-partition-guard = vmHaPartitionGuardCheck;
   vm-router-ha-observability = vmHaObservabilityCheck;
   vm-router-ha-service-classes = vmHaServiceClassesCheck;
@@ -555,6 +563,7 @@ in
 // routerHaServiceClassesChecks
 // routerHaFenceChecks
 // routerNdppdChecks
+// routerStandbyChecks
 // routerOptimizationsChecks
 // routerAssertionsChecks
 // shellLibChecks

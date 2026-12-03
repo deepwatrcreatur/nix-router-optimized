@@ -75,7 +75,33 @@ let
         path = u.unit;
       }) selected
     );
+
+  # Like mkNixosEvalFailureCheck, but passes only when a failing assertion's
+  # message contains `needle`; any other failure, including a broken test
+  # configuration, fails the check and prints what did fail.
+  mkNixosAssertionFailureCheck =
+    name: needle: modules:
+    let
+      config = (nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          baseModule
+        ] ++ modules;
+      }).config;
+      failed = map (a: a.message) (lib.filter (a: !a.assertion) config.assertions);
+      matched = lib.any (lib.hasInfix needle) failed;
+    in
+    pkgs.runCommand "router-${name}-assertion-fails" { } (
+      if matched then
+        ''echo "assertion failed as expected" > "$out"''
+      else
+        ''
+          echo ${lib.escapeShellArg "expected a failing assertion containing: ${needle}"} >&2
+          echo ${lib.escapeShellArg "failing assertions: ${builtins.toJSON failed}"} >&2
+          exit 1
+        ''
+    );
 in
 {
-  inherit mkNixosEvalCheck mkNixosEvalFailureCheck mkNixosUnitsBuildCheck;
+  inherit mkNixosEvalCheck mkNixosEvalFailureCheck mkNixosAssertionFailureCheck mkNixosUnitsBuildCheck;
 }
