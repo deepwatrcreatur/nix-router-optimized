@@ -600,3 +600,43 @@ Do not start by switching both nodes.
    `singleActiveUnits`
 
 For risky live changes, use [`router-apply-safety.md`](./router-apply-safety.md).
+
+## Split-Brain Partition Guard (`partitionGuard`)
+
+If the LAN VRRP path fails while both routers remain healthy (for example, a
+port or switch loop drops VRRP adverts), a backup node would otherwise promote
+to `MASTER` and raise the WAN interface with the cloned MAC while the primary
+still owns it.
+
+Enable `services.router-ha.partitionGuard.enable = true` alongside
+`services.router-ha.pairStatus.enable = true` on a separate management/sync
+interface:
+
+```nix
+services.router-ha = {
+  pairStatus = {
+    enable = true;
+    interface = "mgmt0";
+    bindAddress = "192.168.100.2";
+    peerAddress = "192.168.100.1";
+  };
+  partitionGuard = {
+    enable = true;
+    timeoutSec = 2;
+  };
+};
+```
+
+When enabled:
+- Before raising WAN or starting `singleActiveUnits` on a `MASTER` transition,
+  `notifyMasterScript` queries the peer's out-of-band `pairStatus` endpoint
+  (`/v1/ha/role`, a fast tmpfs-only role endpoint that bypasses slow Kea/DNS/conntrackd collectors).
+- If the peer still reports `vrrp.role == "master"`, the promoting node refuses
+  takeover, writes `/run/router-ha/partition-guard`, logs a `daemon.err`
+  `PARTITION GUARD` alert, exposes `vrrp.partition_guard_active = true` in
+  `routerctl ha --json`, and holds keepalived in `FAULT` safe mode (VIP dropped,
+  WAN down).
+- Once VRRP adverts resume on `vrrpInterface` or the peer stops reporting
+  `master`, the track script clears `/run/router-ha/partition-guard` and
+  keepalived automatically returns to normal `BACKUP` / `MASTER` election.
+

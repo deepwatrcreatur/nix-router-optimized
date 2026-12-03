@@ -11,8 +11,55 @@ let
   runtimeDir = haState.runtimeDir;
   masterPendingFile = haState.files.masterPending;
   roleStateFile = haState.files.role;
+  partitionGuardFile = haState.files.partitionGuard;
   # Created by keepalived; read by notifyFifoReader.
   notifyFifo = haState.files.notifyFifo;
+  pg = cfg.partitionGuard;
+  effectivePeerAddr =
+    if cfg.pairStatus.peerAddress != null then cfg.pairStatus.peerAddress
+    else if cts.enable then cts.peerAddress
+    else if cfg.unicastPeers != [ ] then head cfg.unicastPeers
+    else null;
+  partitionPeerUrl =
+    if pg.peerUrl != null then pg.peerUrl
+    else if effectivePeerAddr != null then
+      "http://${if hasInfix ":" effectivePeerAddr then "[${effectivePeerAddr}]" else effectivePeerAddr}:${toString cfg.pairStatus.port}/v1/ha/role"
+    else
+      null;
+  partitionGuardCheckScript = writeCheckedShellScript "router-ha-partition-guard-check" ''
+    set -u
+    ${optionalString (partitionPeerUrl != null) ''
+      check_peer_role() {
+        local json
+        json=$(${pkgs.curl}/bin/curl -fsS --max-time ${toString pg.timeoutSec} ${escapeShellArg partitionPeerUrl} 2>/dev/null || true)
+        if [ -n "$json" ]; then
+          printf '%s' "$json" | ${pkgs.jq}/bin/jq -r '.vrrp.role // ""' 2>/dev/null || true
+        fi
+      }
+      peer_role=$(check_peer_role)
+      if [ "$peer_role" = "master" ]; then
+        # WHY: During a graceful peer shutdown or handover, keepalived sends a
+        # priority-0 advert before its stop/demote hook finishes updating
+        # /run/router-ha/role. Confirm once after 1s before latching FAULT.
+        ${pkgs.coreutils}/bin/sleep 1
+        peer_role=$(check_peer_role)
+      fi
+      if [ "$peer_role" = "master" ]; then
+        ${pkgs.coreutils}/bin/install -d -m 0755 ${escapeShellArg runtimeDir}
+        tmp="${partitionGuardFile}.tmp.$$"
+        # INVARIANT: Start in "pending" so router_ha_partition_guard returns 1
+        # at least once (forcing keepalived into FAULT) before it may clear.
+        ${pkgs.coreutils}/bin/printf 'pending\n' > "$tmp"
+        ${pkgs.coreutils}/bin/chmod 0644 "$tmp"
+        ${pkgs.coreutils}/bin/mv -f "$tmp" ${escapeShellArg partitionGuardFile}
+        ${pkgs.util-linux}/bin/logger -t router-ha -p daemon.err \
+          "PARTITION GUARD: peer (${toString partitionPeerUrl}) is still MASTER over out-of-band link; refusing WAN/service takeover and entering FAULT safe mode"
+        exit 1
+      fi
+    ''}
+    ${pkgs.coreutils}/bin/rm -f ${escapeShellArg partitionGuardFile}
+    exit 0
+  '';
   hasRouterFirewall = hasAttrByPath [ "services" "router-firewall" "enable" ] options;
   hasRouterBgp = hasAttrByPath [ "services" "router-bgp" "enable" ] options;
   hasRouterNdpProxy = hasAttrByPath [ "services" "router-ndp-proxy" "enable" ] options;
@@ -190,6 +237,17 @@ let
   '';
 
   notifyMasterScript = writeCheckedShellScript "keepalived-master" ''
+    ${optionalString pg.enable ''
+      # SECURITY/INVARIANT: Partition guard (router-yhk). If VRRP on LAN was
+      # cut while the peer is still healthy and MASTER over the out-of-band
+      # management/sync link, refuse WAN and single-active service takeover so
+      # the pair never raises the cloned WAN MAC on both nodes simultaneously.
+      if ! ${partitionGuardCheckScript}; then
+        ${faultRoleScript}
+        ${pkgs.coreutils}/bin/rm -f ${escapeShellArg masterPendingFile}
+        exit 0
+      fi
+    ''}
     ${masterRoleScript}
     # INVARIANT: present only while a promotion runs; the FIFO reader
     # finishes an interrupted one (see notifyFifoReader).
@@ -1126,6 +1184,27 @@ in
       description = "Scripts the notify FIFO reader runs per VRRP state (for checks).";
     };
 
+    partitionGuard = {
+      enable = mkEnableOption ''
+        out-of-band split-brain partition guard (router-yhk). Before raising
+        WAN or starting single-active services on a MASTER transition, queries
+        the peer's pairStatus endpoint; if the peer still reports MASTER, this
+        node refuses takeover, logs a daemon.err alert, and enters keepalived
+        FAULT safe mode until VRRP adverts resume or the peer is no longer MASTER'';
+
+      timeoutSec = mkOption {
+        type = types.ints.positive;
+        default = 2;
+        description = "HTTP timeout in seconds when querying the peer's pairStatus endpoint.";
+      };
+
+      peerUrl = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Optional explicit peer status URL (defaults to pairStatus endpoint on the peer's management/sync address).";
+      };
+    };
+
     keaSync = {
       enable = mkOption {
         type = types.bool;
@@ -1149,6 +1228,10 @@ in
   config = mkIf cfg.enable (mkMerge [
     {
       assertions = [
+        {
+          assertion = !pg.enable || partitionPeerUrl != null;
+          message = "services.router-ha.partitionGuard requires partitionGuard.peerUrl or a peer address (via pairStatus.peerAddress, conntrackSync.peerAddress, or unicastPeers).";
+        }
         {
           # WHY: keepalived skips an address it cannot parse and falls back
           # to multicast when no peer is left, on a LAN where multicast is
@@ -1375,6 +1458,9 @@ in
             ++ optionals wanHealthEnabled [
               "router_ha_wan_health"
               "router_ha_wan_pin"
+            ]
+            ++ optionals pg.enable [
+              "router_ha_partition_guard"
             ];
           extraConfig = ''
             ${optionalString (cfg.preemptDelay != null) "preempt_delay ${toString cfg.preemptDelay}"}
@@ -1431,6 +1517,64 @@ in
             user = "root";
           };
         }
+        // optionalAttrs pg.enable {
+          # WHY: While partitionGuardFile is present, hold keepalived in FAULT
+          # (no weight -> FAULT drops VIP immediately) until VRRP adverts resume
+          # on vrrpInterface or the peer stops reporting MASTER over pairStatus.
+          router_ha_partition_guard = {
+            script = "${writeCheckedShellScript "router-ha-partition-guard-track" ''
+              set -u
+              if [ ! -f ${escapeShellArg partitionGuardFile} ]; then
+                exit 0
+              fi
+              state=$(${pkgs.coreutils}/bin/cat ${escapeShellArg partitionGuardFile} 2>/dev/null || true)
+              if [ "$state" != "latched" ]; then
+                # INVARIANT: Return 1 at least once so keepalived transitions
+                # MASTER -> FAULT (withdrawing the VIP) before the guard can
+                # clear and trigger a fresh FAULT -> BACKUP/MASTER election.
+                tmp="${partitionGuardFile}.tmp.$$"
+                ${pkgs.coreutils}/bin/printf 'latched\n' > "$tmp"
+                ${pkgs.coreutils}/bin/chmod 0644 "$tmp"
+                ${pkgs.coreutils}/bin/mv -f "$tmp" ${escapeShellArg partitionGuardFile}
+                exit 1
+              fi
+              filter='${
+                if virtualIpIsIpv6 then
+                  "ip6 and ip6[6] = 112 and ip6[41] = ${toString cfg.vrrpId}"
+                else
+                  "ip proto 112 and ip[((ip[0] & 0xf) << 2) + 1] = ${toString cfg.vrrpId}"
+              }'
+              if ${pkgs.coreutils}/bin/timeout 2 ${pkgs.tcpdump}/bin/tcpdump -i ${escapeShellArg cfg.vrrpInterface} -Q in --immediate-mode -p -c 1 -n "$filter" >/dev/null 2>&1; then
+                ${pkgs.coreutils}/bin/rm -f ${escapeShellArg partitionGuardFile}
+                ${pkgs.util-linux}/bin/logger -t router-ha -p daemon.notice \
+                  "PARTITION GUARD: cleared (VRRP adverts resumed on ${cfg.vrrpInterface})"
+                exit 0
+              fi
+              ${optionalString (partitionPeerUrl != null) ''
+                peer_json=$(${pkgs.curl}/bin/curl -fsS --max-time ${toString pg.timeoutSec} ${escapeShellArg partitionPeerUrl} 2>/dev/null || true)
+                peer_role=""
+                if [ -n "$peer_json" ]; then
+                  peer_role=$(printf '%s' "$peer_json" | ${pkgs.jq}/bin/jq -r '.vrrp.role // ""' 2>/dev/null || true)
+                fi
+                if [ "$peer_role" != "master" ]; then
+                  ${pkgs.coreutils}/bin/rm -f ${escapeShellArg partitionGuardFile}
+                  ${pkgs.util-linux}/bin/logger -t router-ha -p daemon.notice \
+                    "PARTITION GUARD: cleared (peer no longer reports MASTER)"
+                  exit 0
+                fi
+              ''}
+              exit 1
+            ''}";
+            # WHY: Size timeout to cover the 2s tcpdump window + pg.timeoutSec HTTP
+            # probe + shell overhead so keepalived never kills the script before it
+            # can clear the latch when the peer is unreachable.
+            interval = pg.timeoutSec + 3;
+            timeout = pg.timeoutSec + 5;
+            fall = 1;
+            rise = 1;
+            user = "root";
+          };
+        }
         // optionalAttrs wanHealthEnabled {
           router_ha_wan_health = {
             script = "${wanHealthScript}";
@@ -1456,11 +1600,11 @@ in
           };
         };
 
-      # INVARIANT: a keepalived (re)start clears handover and WAN pins, so a
-      # restart is always a fresh start and a manual way to lift any hold early.
+      # INVARIANT: a keepalived (re)start clears handover, WAN, and partition
+      # pins, so a restart is always a fresh start and a manual way to lift any hold early.
       # Ordered between nixpkgs's keepalived-pre-start (1000) and peerWaitScript (mkAfter 1500).
       systemd.services.keepalived.serviceConfig.ExecStartPre = mkOrder 1200 (
-        [ "+${pkgs.coreutils}/bin/rm -f ${handoverUntilFile} ${handoverYieldFile}" ]
+        [ "+${pkgs.coreutils}/bin/rm -f ${handoverUntilFile} ${handoverYieldFile} ${partitionGuardFile}" ]
         ++ optionals wanHealthEnabled [
           "+${pkgs.coreutils}/bin/rm -f ${wanPenaltyFile} ${wanFailCountFile}"
         ]
@@ -1719,11 +1863,6 @@ in
     (
       let
         ps = cfg.pairStatus;
-        effectivePeerAddr =
-          if ps.peerAddress != null then ps.peerAddress
-          else if cts.enable then cts.peerAddress
-          else if cfg.unicastPeers != [ ] then head cfg.unicastPeers
-          else null;
         effectivePairIface =
           if ps.interface != null then ps.interface
           else if cts.enable then cts.interface
@@ -1821,6 +1960,23 @@ in
                       self.wfile.write(body)
                       return
                   path, _, query = self.path.partition("?")
+                  if path in ("/v1/ha/role", "/v1/ha/role/"):
+                      # WHY: Fast tmpfs-only role endpoint for partitionGuard; avoids
+                      # synchronous Kea/DNS/conntrackd collectors that can exceed the
+                      # guard's HTTP timeout budget.
+                      role = ROUTERCTL.read_text(ROUTERCTL.HA_ROLE_FILE) or ""
+                      body = json.dumps({
+                          "vrrp": {
+                              "role": role,
+                              "partition_guard_active": os.path.exists(ROUTERCTL.HA_PARTITION_GUARD_FILE),
+                          }
+                      }).encode("utf-8")
+                      self.send_response(200)
+                      self.send_header("Content-Type", "application/json")
+                      self.send_header("Content-Length", str(len(body)))
+                      self.end_headers()
+                      self.wfile.write(body)
+                      return
                   if path not in ("/v1/ha", "/v1/ha/"):
                       self.send_response(404)
                       self.end_headers()

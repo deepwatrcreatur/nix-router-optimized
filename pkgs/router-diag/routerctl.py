@@ -522,6 +522,7 @@ HA_PAIR_CONFIG_FILE = "/etc/router-ha/pair.json"
 HA_CONNTRACK_LAST_SYNC_FILE = "/run/router-ha/conntrack-last-sync"
 HA_HANDOVER_UNTIL_FILE = "/run/router-ha/handover-until"
 HA_HANDOVER_YIELD_FILE = "/run/router-ha/handover-yield-until"
+HA_PARTITION_GUARD_FILE = "/run/router-ha/partition-guard"
 KEA_HEALTHY_STATES = frozenset({"load-balancing", "hot-standby"})
 DEFAULT_CONNTRACK_MAX_AGE = 300
 
@@ -852,6 +853,7 @@ def get_ha_data():
             "wan_health_pinned": wan_pinned,
             "handover_pinned": handover_pinned,
             "handover_until": handover_until,
+            "partition_guard_active": os.path.exists(HA_PARTITION_GUARD_FILE),
         }
     return {
         "schema_version": SCHEMA_VERSION,

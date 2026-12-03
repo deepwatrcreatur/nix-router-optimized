@@ -85,6 +85,7 @@ in
             "HA_CONNTRACK_LAST_SYNC_FILE": state["files"]["conntrackLastSync"],
             "HA_HANDOVER_UNTIL_FILE": state["files"]["handoverUntil"],
             "HA_HANDOVER_YIELD_FILE": state["files"]["handoverYieldUntil"],
+            "HA_PARTITION_GUARD_FILE": state["files"]["partitionGuard"],
             "HA_PAIR_CONFIG_FILE": state["pairConfigFile"],
         }
         for attr, path in expected.items():
