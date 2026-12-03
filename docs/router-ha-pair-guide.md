@@ -427,6 +427,53 @@ WAN traffic on the master with carrier up. The peer becomes master within
 `preemptDelay`. With the ISP dark for both nodes, the pinned node ends up as
 the one stable master. A mutation that drops the yield fails the 5 s bound.
 
+## Abort Fence
+
+The fence takes one node out of the VRRP election and keeps it out, for an
+aborted migration, a node you no longer trust, or a peer that does not speak
+VRRP (a static primary next to it would otherwise lose the gateway to it).
+
+```sh
+routerctl ha fence     # this node gives up MASTER and stays out
+routerctl ha unfence   # it rejoins as BACKUP and follows preemptDelay
+```
+
+`fence` writes `/var/lib/router-ha/fenced`. While that file exists:
+
+- a running keepalived goes to FAULT within about a second (the
+  `router_ha_fence` track script has no weight, so a refusal is FAULT, never
+  just a lower priority). It sends no adverts, so the peer takes over at
+  once, without `preemptDelay`. keepalived keeps running.
+- keepalived does not start (`ConditionPathExists`), so the node stays out
+  after a reboot, even before any track script has run.
+- `routerctl ha --pair` reports the pair not ready (`fenced`), and the HA
+  metrics export `router_ha_fenced 1`.
+
+`unfence` removes the file and queues keepalived's start without waiting
+for it, since keepalived may first wait for the peer (`peerWaitSec`). The marker lives on
+persistent storage on purpose: remove it only when the node may compete for
+the gateway again.
+
+Consumers can add their own refusal conditions with `fence.guards`:
+executables that keepalived runs about once a second, alongside the marker
+check. Each guard has its own 5 s deadline; while any exits non-zero or
+overruns it, the node is in FAULT. Guards run one after another, so their
+times add up only toward how quickly a refusal is noticed, never toward a
+refusal. A guard takes effect from its first run, about a second after
+keepalived starts; use the marker when a node must not elect itself even
+briefly.
+
+```nix
+services.router-ha.fence.guards = [
+  # Refuse while the old static primary still answers on its management address.
+  (pkgs.writeShellScript "old-primary-gone" "! ${pkgs.iputils}/bin/ping -c1 -W1 192.168.100.98")
+];
+```
+
+The fence condition is added as a list, so a consumer's own
+`systemd.services.keepalived.unitConfig.ConditionPathExists` still applies
+alongside it.
+
 ## Tested Lifecycle
 
 The VM test `vm-router-ha-pair` runs two routers with `preemptDelay = 10`
@@ -445,6 +492,10 @@ BACKUP, never started the unit:
 | power loss (no final RA) | LAN client's IPv6 follows the new MASTER through the virtual link-local within seconds |
 | upstream dark, carrier up (`wan.healthCheck`, test `vm-router-ha-wan-health`) | peer is MASTER after about 4 s, despite `preemptDelay` |
 | power loss with `conntrackSync` (test `vm-router-ha-conntrack-sync`) | a NATed, flowtable-offloaded TCP stream continues through the peer |
+| `routerctl ha fence` (test `vm-router-ha-handover`) | node goes to FAULT and the peer is MASTER within seconds; keepalived keeps its PID |
+| reboot while fenced | keepalived stays off (condition not met); the peer keeps MASTER past `preemptDelay` |
+| `routerctl ha unfence` | keepalived starts; the node takes MASTER back after `preemptDelay` |
+| a `fence.guards` entry fails, then passes | node goes to FAULT, then takes MASTER back after `preemptDelay` |
 
 DNS zone ownership under `zoneReplication.ha` has its own VM test,
 `vm-router-technitium-zone-ha`; see

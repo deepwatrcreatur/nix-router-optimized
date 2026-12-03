@@ -10,6 +10,17 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ### Added
 
+- Abort fence for `router-ha`: `routerctl ha fence` writes
+  `/var/lib/router-ha/fenced`, which sends a running keepalived to FAULT
+  within a second (the peer takes over without `preemptDelay`) and keeps
+  keepalived from starting after a reboot; `routerctl ha unfence` rejoins.
+  New option `services.router-ha.fence.guards` adds consumer executables
+  that refuse promotion while they fail. `routerctl ha --pair` reports a
+  fenced node as not ready (`fenced`), and the HA metrics add
+  `router_ha_fenced`. Checks: `router-ha-fence-eval`,
+  `router-ha-fence-relative-guard-fails-eval`,
+  `router-ha-fence-scripts-build`, `router-ha-fence-unit`, and four new
+  subtests in `vm-router-ha-handover` (bead `router-4gf`).
 - `services.router-ha.masterOnlyUnits`: consumer units that run on the VRRP
   MASTER only. router-ha starts and stops them on transitions, as with
   `singleActiveUnits`, and also removes them from boot, so a node booting as

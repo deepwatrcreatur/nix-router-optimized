@@ -40,6 +40,8 @@ let
     services.router-ha = {
       peerWaitSec = 0;
       preemptDelay = 10;
+      # A consumer guard: refuses promotion while the test's flag exists.
+      fence.guards = [ (pkgs.writeShellScript "fence-test-guard" "! test -e /run/fence-guard-refuse") ];
       conntrackSync = {
         enable = true;
         interface = "eth3";
@@ -270,5 +272,57 @@ mkRouterTest {
         wait_role(router2, "backup", timeout=30)
         router1.wait_until_succeeds("ip -4 addr show dev eth1 | grep -q 'inet 198.51.100.50/'", timeout=60)
         assert_stream_advances(delta=15, timeout=30)
+
+    def keepalived_pid(r):
+        return r.succeed("systemctl show -p MainPID --value keepalived.service").strip()
+
+    def holds_wan(r):
+        return r.execute("ip -4 addr show dev eth1 | grep -q 'inet 198.51.100.50/'")[0] == 0
+
+    with subtest("abort fence: fencing the MASTER hands over at once and keeps keepalived running"):
+        wait_role(router1, "master", timeout=60)
+        pid = keepalived_pid(router1)
+        res = json.loads(router1.succeed("routerctl ha fence --json"))
+        assert res["ok"] is True and res["fenced"] is True, res
+        # FAULT, not BACKUP: the track script refuses, so preemptDelay never applies.
+        wait_role(router1, "fault", timeout=15)
+        wait_role(router2, "master", timeout=15)
+        router2.wait_until_succeeds("ip -4 addr show dev eth1 | grep -q 'inet 198.51.100.50/'", timeout=30)
+        assert keepalived_pid(router1) == pid, "fence must not restart keepalived"
+        pair = ha_pair(router2)
+        assert any(c["code"] == "fenced" and c["node"] == "peer" for c in pair["checks"]), pair
+
+    with subtest("abort fence: a fenced node stays out of the election across a reboot"):
+        router1.shutdown()
+        router1.start()
+        router1.wait_for_unit("multi-user.target")
+        # GOTCHA: ConditionResult reads "no" before systemd evaluates it at
+        # all; wait for the evaluation timestamp first.
+        router1.wait_until_succeeds(
+            "test $(systemctl show -P ConditionTimestampMonotonic keepalived.service) -gt 0", timeout=60
+        )
+        assert router1.succeed("systemctl show -P ConditionResult keepalived.service").strip() == "no", \
+            "keepalived started on a fenced node"
+        # Longer than preemptDelay: an unfenced router1 would have taken MASTER back.
+        time.sleep(15)
+        router1.fail("systemctl is-active --quiet keepalived.service")
+        router2.succeed("grep -qx master /run/router-ha/role")
+        assert not holds_wan(router1), "fenced router1 took the WAN address"
+
+    with subtest("abort fence: unfence lets router1 rejoin and take MASTER back after preemptDelay"):
+        res = json.loads(router1.succeed("routerctl ha unfence --json"))
+        assert res["ok"] is True and res["fenced"] is False, res
+        router1.wait_until_succeeds("systemctl is-active --quiet keepalived.service", timeout=60)
+        wait_role(router1, "master", timeout=60)
+        wait_role(router2, "backup", timeout=30)
+        router1.wait_until_succeeds("ip -4 addr show dev eth1 | grep -q 'inet 198.51.100.50/'", timeout=60)
+
+    with subtest("fence guard: a failing consumer guard refuses promotion, and passing again rejoins"):
+        router1.succeed("touch /run/fence-guard-refuse")
+        wait_role(router1, "fault", timeout=15)
+        wait_role(router2, "master", timeout=15)
+        router1.succeed("rm /run/fence-guard-refuse")
+        wait_role(router1, "master", timeout=60)
+        wait_role(router2, "backup", timeout=30)
   '';
 }
