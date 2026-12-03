@@ -998,6 +998,8 @@ def get_ha_data():
         "schema_version": SCHEMA_VERSION,
         "node": node_name,
         "generation": get_running_generation(),
+        "configuration_revision": pair_cfg.get("configuration_revision"),
+        "policy_fingerprint": pair_cfg.get("policy_fingerprint"),
         "vrrp": vrrp,
         "wan": wan,
         "wan_probe": read_json_file(HA_WAN_PROBE_JSON_FILE),
@@ -1212,6 +1214,34 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
                 svc.get("reason") or f"preferred-node service {svc_name} is unavailable",
             )
 
+    local_gen = local.get("generation")
+    peer_gen = peer.get("generation") if peer_reachable else None
+    local_rev = local.get("configuration_revision")
+    peer_rev = peer.get("configuration_revision") if peer_reachable else None
+    local_fp = local.get("policy_fingerprint")
+    peer_fp = peer.get("policy_fingerprint") if peer_reachable else None
+    # WHY: Skew is reported for operator visibility (router-bdw) but never
+    # added to `checks`/`reasons`, so intentional rolling upgrades are not blocked.
+    # Compare shared `configuration_revision` rather than per-node
+    # `/run/current-system` store paths (which always differ across hostnames).
+    generation_mismatch = bool(
+        peer_reachable and local_rev and peer_rev and local_rev != peer_rev
+    )
+    policy_mismatch = bool(
+        peer_reachable and local_fp and peer_fp and local_fp != peer_fp
+    )
+    skew = {
+        "detected": generation_mismatch or policy_mismatch,
+        "generation_mismatch": generation_mismatch,
+        "policy_mismatch": policy_mismatch,
+        "local_revision": local_rev,
+        "peer_revision": peer_rev,
+        "local_generation": local_gen,
+        "peer_generation": peer_gen,
+        "local_policy_fingerprint": local_fp,
+        "peer_policy_fingerprint": peer_fp,
+    }
+
     reasons = list(dict.fromkeys(c["code"] for c in checks))
     return {
         "schema_version": SCHEMA_VERSION,
@@ -1219,6 +1249,7 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
         "reasons": reasons,
         "checks": checks,
         "peer_reachable": peer_reachable,
+        "skew": skew,
         "services": services_eval,
         "local": local,
         "peer": peer,
@@ -1739,6 +1770,16 @@ def cmd_ha(args):
         status_str = f"{GREEN}READY{NC}" if data["ready"] else f"{RED}NOT READY{NC}"
         print(f"  Readiness:   {status_str}")
         print(f"  Peer link:   {'reachable' if data['peer_reachable'] else RED + 'unreachable' + NC}")
+        skew = data.get("skew") or {}
+        if skew.get("detected"):
+            skew_parts = []
+            if skew.get("policy_mismatch"):
+                skew_parts.append("policy")
+            if skew.get("generation_mismatch"):
+                skew_parts.append("generation")
+            print(f"  Skew:        {YELLOW}{', '.join(skew_parts)} mismatch (non-blocking){NC}")
+        elif data["peer_reachable"]:
+            print(f"  Skew:        {GREEN}none{NC}")
         if data["checks"]:
             print("  Reasons:")
             for c in data["checks"]:
