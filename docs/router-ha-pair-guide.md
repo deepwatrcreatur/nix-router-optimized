@@ -630,7 +630,7 @@ services.router-ha = {
 When enabled:
 - Before raising WAN or starting `singleActiveUnits` on a `MASTER` transition,
   `notifyMasterScript` queries the peer's out-of-band `pairStatus` endpoint
-  (`/v1/ha?fresh=1`).
+  (`/v1/ha/role`, a fast tmpfs-only role endpoint that bypasses slow Kea/DNS/conntrackd collectors).
 - If the peer still reports `vrrp.role == "master"`, the promoting node refuses
   takeover, writes `/run/router-ha/partition-guard`, logs a `daemon.err`
   `PARTITION GUARD` alert, exposes `vrrp.partition_guard_active = true` in

@@ -23,7 +23,7 @@ let
   partitionPeerUrl =
     if pg.peerUrl != null then pg.peerUrl
     else if effectivePeerAddr != null then
-      "http://${if hasInfix ":" effectivePeerAddr then "[${effectivePeerAddr}]" else effectivePeerAddr}:${toString cfg.pairStatus.port}/v1/ha?fresh=1"
+      "http://${if hasInfix ":" effectivePeerAddr then "[${effectivePeerAddr}]" else effectivePeerAddr}:${toString cfg.pairStatus.port}/v1/ha/role"
     else
       null;
   partitionGuardCheckScript = writeCheckedShellScript "router-ha-partition-guard-check" ''
@@ -1565,8 +1565,11 @@ in
               ''}
               exit 1
             ''}";
-            interval = 3;
-            timeout = 5;
+            # WHY: Size timeout to cover the 2s tcpdump window + pg.timeoutSec HTTP
+            # probe + shell overhead so keepalived never kills the script before it
+            # can clear the latch when the peer is unreachable.
+            interval = pg.timeoutSec + 3;
+            timeout = pg.timeoutSec + 5;
             fall = 1;
             rise = 1;
             user = "root";
@@ -1957,6 +1960,23 @@ in
                       self.wfile.write(body)
                       return
                   path, _, query = self.path.partition("?")
+                  if path in ("/v1/ha/role", "/v1/ha/role/"):
+                      # WHY: Fast tmpfs-only role endpoint for partitionGuard; avoids
+                      # synchronous Kea/DNS/conntrackd collectors that can exceed the
+                      # guard's HTTP timeout budget.
+                      role = ROUTERCTL.read_text(ROUTERCTL.HA_ROLE_FILE) or ""
+                      body = json.dumps({
+                          "vrrp": {
+                              "role": role,
+                              "partition_guard_active": os.path.exists(ROUTERCTL.HA_PARTITION_GUARD_FILE),
+                          }
+                      }).encode("utf-8")
+                      self.send_response(200)
+                      self.send_header("Content-Type", "application/json")
+                      self.send_header("Content-Length", str(len(body)))
+                      self.end_headers()
+                      self.wfile.write(body)
+                      return
                   if path not in ("/v1/ha", "/v1/ha/"):
                       self.send_response(404)
                       self.end_headers()
