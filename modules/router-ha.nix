@@ -17,6 +17,20 @@ let
   wanProbeJsonFile = haState.files.wanProbeJson;
   recoveryJsonFile = haState.files.recoveryJson;
   transitionsJsonFile = haState.files.transitionsJson;
+  # masterOnlyUnits split by unit type: { service = [ "pangolin" ]; ... }.
+  masterOnlyTypes = [ "service" "socket" "timer" "path" ];
+  masterOnlyOf = type: map (removeSuffix ".${type}") (filter (hasSuffix ".${type}") cfg.masterOnlyUnits);
+  # A unit some other module defines, as opposed to the bare unit file our
+  # wantedBy override alone would create.
+  unitDefined = {
+    service = u: u.script != "" || u.serviceConfig ? ExecStart;
+    socket = u: u.listenStreams != [ ] || u.listenDatagrams != [ ] || u.socketConfig != { };
+    timer = u: u.timerConfig != { };
+    path = u: u.pathConfig != { };
+  };
+  undefinedMasterOnlyUnits = concatMap (
+    type: map (n: "${n}.${type}") (filter (n: !(unitDefined.${type} config.systemd."${type}s".${n})) (masterOnlyOf type))
+  ) masterOnlyTypes;
   # Created by keepalived; read by notifyFifoReader.
   notifyFifo = haState.files.notifyFifo;
   pg = cfg.partitionGuard;
@@ -1382,6 +1396,24 @@ in
       '';
     };
 
+    masterOnlyUnits = mkOption {
+      type = types.listOf (types.strMatching ".+\\.(service|socket|timer|path)");
+      default = [ ];
+      example = [ "pangolin.service" "avahi-daemon.socket" "avahi-daemon.service" ];
+      description = ''
+        Systemd units that run on the VRRP MASTER only. Like
+        `singleActiveUnits`, router-ha starts them on promotion and stops
+        them on backup or fault; it also removes them from boot
+        (`wantedBy` and `requiredBy`), so a node that boots as BACKUP never
+        starts them. Use this for consumer units with no typed owner, such
+        as `services.router-ddns.ha.singleActiveOwner`.
+
+        Each unit must be defined by another module. A unit that another
+        unit pulls in through `Wants=`, `Requires=` or `Upholds=` still
+        starts with that unit; remove those links too.
+      '';
+    };
+
     vrrpNetwork = mkOption {
       type = types.nullOr types.str;
       default = autoVrrpNetwork;
@@ -1633,6 +1665,25 @@ in
   };
 
   config = mkIf cfg.enable (mkMerge [
+    # WHY: MASTER-only ownership for consumer units (router-4gf). Keyed by
+    # the option's list, never by systemd's own unit names, which would recurse.
+    {
+      services.router-ha.singleActiveUnits = cfg.masterOnlyUnits;
+      systemd = genAttrs (map (type: "${type}s") masterOnlyTypes) (
+        types': genAttrs (masterOnlyOf (removeSuffix "s" types')) (_: {
+          wantedBy = mkForce [ ];
+          requiredBy = mkForce [ ];
+        })
+      );
+      assertions = [
+        {
+          # GOTCHA: our override alone would create a bare unit file, and
+          # switching then fails with "bad unit file setting".
+          assertion = undefinedMasterOnlyUnits == [ ];
+          message = "services.router-ha.masterOnlyUnits names units no module defines: ${concatStringsSep ", " undefinedMasterOnlyUnits}.";
+        }
+      ];
+    }
     {
       assertions = [
         {
