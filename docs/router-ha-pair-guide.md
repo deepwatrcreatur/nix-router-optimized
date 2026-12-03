@@ -455,8 +455,10 @@ the gateway again.
 
 Consumers can add their own refusal conditions with `fence.guards`:
 executables that keepalived runs about once a second, alongside the marker
-check. While any exits non-zero (or runs longer than 5 s), the node is in
-FAULT. A guard takes effect from its first run, about a second after
+check. Each guard has its own 5 s deadline; while any exits non-zero or
+overruns it, the node is in FAULT. Guards run one after another, so their
+times add up only toward how quickly a refusal is noticed, never toward a
+refusal. A guard takes effect from its first run, about a second after
 keepalived starts; use the marker when a node must not elect itself even
 briefly.
 

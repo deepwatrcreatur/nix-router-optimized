@@ -193,7 +193,7 @@ let
     inherit self lib eval;
   };
   routerHaFenceChecks = import ./router-ha-fence.nix {
-    inherit self lib eval pkgs;
+    inherit self lib eval pkgs nixpkgs;
   };
 
   routerOptimizationsChecks = import ./router-optimizations.nix {

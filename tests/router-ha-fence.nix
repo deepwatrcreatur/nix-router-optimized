@@ -3,6 +3,7 @@
   lib,
   eval,
   pkgs,
+  nixpkgs,
 }:
 
 # The abort fence (router-4gf): keepalived wiring, coexistence with a
@@ -31,7 +32,7 @@ in
   router-ha-fence-eval =
     check "router-ha-fence"
       (node {
-        services.router-ha.fence.guards = [ "/run/current-system/sw/bin/true" ];
+        services.router-ha.fence.guards = [ "/run/current-system/sw/bin/true" "/run/current-system/sw/bin/true" ];
         # A consumer's own fence, as nix-clan-homelab's router-role sets.
         systemd.services.keepalived.unitConfig.ConditionPathExists = "!/var/lib/router-failover/demoted";
       })
@@ -56,6 +57,12 @@ in
             message = "keepalived must keep both the router-ha fence condition and the consumer's own.";
           }
           {
+            # Per-guard deadlines: keepalived's timeout covers every guard's
+            # 5 s plus margin, so healthy guards cannot add up to a refusal.
+            assertion = ka.vrrpScripts.router_ha_fence.timeout == 5 * 2 + 2;
+            message = "router_ha_fence's timeout must cover each guard's own 5 s deadline.";
+          }
+          {
             assertion = lib.elem "d /var/lib/router-ha 0755 root root -" config.systemd.tmpfiles.rules;
             message = "the fence directory must exist for routerctl ha fence.";
           }
@@ -69,6 +76,24 @@ in
   router-ha-fence-scripts-build = eval.mkNixosUnitsBuildCheck "router-ha-fence-scripts" [ "keepalived" ] (node {
     services.router-ha.fence.guards = [ "/run/current-system/sw/bin/true" ];
   });
+
+  # The generated fence script itself: two healthy 3 s guards pass (6 s in
+  # all, more than one guard's deadline), one 7 s guard is refused.
+  router-ha-fence-guard-timeouts =
+    let
+      fenceScript = guards: (nixpkgs.lib.nixosSystem {
+        inherit (pkgs.stdenv.hostPlatform) system;
+        modules = node { services.router-ha.fence.guards = guards; } ++ [
+          { boot.loader.grub.enable = false; fileSystems."/".device = "none"; system.stateVersion = "25.11"; }
+        ];
+      }).config.services.keepalived.vrrpScripts.router_ha_fence.script;
+      sleepy = seconds: pkgs.writeShellScript "guard-${toString seconds}s" "sleep ${toString seconds}";
+    in
+    pkgs.runCommand "router-ha-fence-guard-timeouts" { } ''
+      ${fenceScript [ (sleepy 3) (sleepy 3) ]} || { echo "two healthy 3 s guards were refused" >&2; exit 1; }
+      if ${fenceScript [ (sleepy 7) ]}; then echo "a 7 s guard was not refused" >&2; exit 1; fi
+      touch $out
+    '';
 
   # routerctl: the fenced flag, the readiness gate on either node, and
   # fence/unfence writing and clearing the marker.

@@ -21,12 +21,15 @@ let
   # Persistent, so a fenced node stays out of the election across reboots;
   # routerctl ha fence/unfence write it at this fixed path.
   fenceFile = haState.fenceFile;
+  # WHY: each guard gets its own deadline; keepalived's script timeout covers
+  # the whole chain, so healthy guards never add up to a refusal.
+  fenceGuardTimeoutSec = 5;
   fenceScript = writeCheckedShellScript "router-ha-fence" ''
     if [ -e ${escapeShellArg fenceFile} ]; then
       exit 1
     fi
     ${concatMapStrings (guard: ''
-      ${escapeShellArg guard} || exit 1
+      ${pkgs.coreutils}/bin/timeout ${toString fenceGuardTimeoutSec} ${escapeShellArg guard} || exit 1
     '') cfg.fence.guards}
     exit 0
   '';
@@ -2033,7 +2036,7 @@ in
           router_ha_fence = {
             script = "${fenceScript}";
             interval = 1;
-            timeout = 5;
+            timeout = fenceGuardTimeoutSec * length cfg.fence.guards + 2;
             fall = 1;
             rise = 1;
             user = "root";
