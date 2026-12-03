@@ -21,6 +21,18 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
   `router-ha-fence-relative-guard-fails-eval`,
   `router-ha-fence-scripts-build`, `router-ha-fence-unit`, and four new
   subtests in `vm-router-ha-handover` (bead `router-4gf`).
+- New module `router-standby` (`services.router-standby`, in the default
+  module set): cold-standby guards. The WAN networks are held down with no
+  DHCP client and no RAs accepted, listed `units` are removed from boot, and
+  evaluation fails if the standby would compete with the primary (router-ha,
+  Kea, DHCP, DDNS, UPnP, PPPoE, mDNS, or a network sending RAs, serving DHCP
+  or requesting prefix delegation). Promotion is a specialisation without
+  it. Docs: `docs/router-standby.md`. Checks: `router-standby-eval`, six
+  `router-standby-*-fails-eval`, and `vm-router-standby` (bead
+  `router-4gf`).
+- `tests/nixos-eval.nix`: `mkNixosAssertionFailureCheck`, a failure check
+  that passes only when the named assertion fails, so a broken test
+  configuration cannot pass as the expected failure.
 - `services.router-ha.masterOnlyUnits`: consumer units that run on the VRRP
   MASTER only. router-ha starts and stops them on transitions, as with
   `singleActiveUnits`, and also removes them from boot, so a node booting as

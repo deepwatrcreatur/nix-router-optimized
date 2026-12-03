@@ -30,6 +30,8 @@ from module names alone.
 
 ### Architecture and ecosystem research
 
+- [`router-standby.md`](./router-standby.md) — cold standby: WAN held down
+  and exclusive services refused until an operator promotes the router
 - [`ECOSYSTEM-RESEARCH-AND-IMPROVEMENT-PLAN.md`](./ECOSYSTEM-RESEARCH-AND-IMPROVEMENT-PLAN.md) —
   comparative analysis of NixOS and open-source router implementations, real-world
   homelab consumer invariants (`router` and `elitedesk`), secrets architecture, and phased roadmap.

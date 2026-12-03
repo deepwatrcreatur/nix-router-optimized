@@ -112,6 +112,7 @@
             self.nixosModules.router-apply
             self.nixosModules.router-bgp
             self.nixosModules.router-ha
+            self.nixosModules.router-standby
             self.nixosModules.router-mwan
             self.nixosModules.router-nptv6
             self.nixosModules.router-clat
@@ -169,6 +170,7 @@
         router-apply = import ./modules/router-apply.nix;
         router-bgp = import ./modules/router-bgp.nix;
         router-ha = import ./modules/router-ha.nix;
+        router-standby = import ./modules/router-standby.nix;
         router-alerting = import ./modules/router-alerting.nix;
         router-mwan = import ./modules/router-mwan.nix;
         router-nptv6 = import ./modules/router-nptv6.nix;
