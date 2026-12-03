@@ -21,6 +21,10 @@
     (under `handover.lock`) while waiting for the peer to take MASTER.
   - `handover-yield-until`: atomic epoch deadline written alongside
     `handover-until` so the local track script yields VRRP priority.
+  - `partition-guard`: atomic single-line `"1"` written by `notifyMasterScript`
+    when `services.router-ha.partitionGuard` detects the peer is still MASTER
+    over the out-of-band link; cleared automatically once VRRP adverts resume
+    or the peer is no longer MASTER.
   - `/etc/router-ha/pair.json`: static pair metadata (`peer_address`,
     `pair_status_port`, etc.) rendered at activation time and read by
     `routerctl ha --pair`.
@@ -39,6 +43,7 @@ in
     conntrackLastSync = "${runtimeDir}/conntrack-last-sync";
     handoverUntil = "${runtimeDir}/handover-until";
     handoverYieldUntil = "${runtimeDir}/handover-yield-until";
+    partitionGuard = "${runtimeDir}/partition-guard";
   };
 
   pairConfigFile = "/etc/router-ha/pair.json";
