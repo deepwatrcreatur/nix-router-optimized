@@ -45,11 +45,13 @@ let
           bindAddress = mgmtLocalIp;
           peerAddress = mgmtPeerIp;
         };
-        serviceClasses.demo-pangolin = {
-          haClass = "preferred-node-only";
-          unit = "demo-pangolin.service";
-          preferredNode = "router1";
-          description = "Simulated preferred-node-only service pinned to router1";
+        serviceClasses = lib.mkIf runPreferredService {
+          demo-pangolin = {
+            haClass = "preferred-node-only";
+            unit = "demo-pangolin.service";
+            preferredNode = "router1";
+            description = "Simulated preferred-node-only service pinned to router1";
+          };
         };
       };
 

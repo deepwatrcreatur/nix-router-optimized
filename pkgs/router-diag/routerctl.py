@@ -518,6 +518,7 @@ HA_WAN_YIELD_REASON_FILE = "/run/router-ha/wan-yield-reason"
 HA_WAN_PROBE_JSON_FILE = "/run/router-ha/wan-probe.json"
 HA_RECOVERY_JSON_FILE = "/run/router-ha/recovery.json"
 HA_TRANSITIONS_JSON_FILE = "/run/router-ha/transitions.json"
+HA_PEER_SERVICES_JSON_FILE = "/run/router-ha/peer-services.json"
 HA_EVENT_SYSLOG_TAG = "router-ha-event"
 KEA_DHCP4_SOCKET = "/run/kea/dhcp4.sock"
 KEA_DHCP4_LEASES = "/var/lib/kea/dhcp4.leases"
@@ -848,6 +849,29 @@ def get_ha_services(pair_cfg, local_node):
     return services
 
 
+def _cache_peer_services(peer_services):
+    """Best-effort cache of peer HA service classifications for outage reporting."""
+    if not isinstance(peer_services, dict) or not peer_services:
+        return
+    sanitized = {}
+    for name, info in peer_services.items():
+        if not isinstance(info, dict):
+            continue
+        sanitized[name] = {
+            "name": name,
+            "unit": info.get("unit"),
+            "ha_class": info.get("ha_class"),
+            "preferred_node": info.get("preferred_node"),
+            "description": info.get("description") or "",
+        }
+    if not sanitized:
+        return
+    try:
+        write_atomic(HA_PEER_SERVICES_JSON_FILE, json.dumps(sanitized, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
 def evaluate_ha_services(local, peer, peer_reachable):
     """Evaluate pair-wide availability for gateway-ha, single-active, and preferred-node-only services."""
     local_node = local.get("node") or "local"
@@ -856,13 +880,21 @@ def evaluate_ha_services(local, peer, peer_reachable):
     local_svcs: dict[str, Any] = raw_local_svcs if isinstance(raw_local_svcs, dict) else {}
     raw_peer_svcs = peer.get("services") if (peer_reachable and isinstance(peer, dict)) else None
     peer_svcs: dict[str, Any] = raw_peer_svcs if isinstance(raw_peer_svcs, dict) else {}
+    if peer_reachable and peer_svcs:
+        _cache_peer_services(peer_svcs)
+    cached_peer_svcs: dict[str, Any] = {}
+    if not peer_reachable:
+        loaded = read_json_file(HA_PEER_SERVICES_JSON_FILE)
+        if isinstance(loaded, dict):
+            cached_peer_svcs = loaded
 
-    all_names = sorted(set(local_svcs.keys()) | set(peer_svcs.keys()))
+    all_names = sorted(set(local_svcs.keys()) | set(peer_svcs.keys()) | set(cached_peer_svcs.keys()))
     result = {}
     for name in all_names:
         l_info = local_svcs.get(name)
         p_info = peer_svcs.get(name)
-        meta = l_info or p_info or {}
+        c_info = cached_peer_svcs.get(name)
+        meta = l_info or p_info or c_info or {}
         ha_class = meta.get("ha_class") or "single-active"
         unit = meta.get("unit") or f"{name}.service"
         pref = meta.get("preferred_node")
