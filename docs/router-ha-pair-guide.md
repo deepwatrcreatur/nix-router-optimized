@@ -449,7 +449,8 @@ routerctl ha unfence   # it rejoins as BACKUP and follows preemptDelay
 - `routerctl ha --pair` reports the pair not ready (`fenced`), and the HA
   metrics export `router_ha_fenced 1`.
 
-`unfence` removes the file and starts keepalived. The marker lives on
+`unfence` removes the file and queues keepalived's start without waiting
+for it, since keepalived may first wait for the peer (`peerWaitSec`). The marker lives on
 persistent storage on purpose: remove it only when the node may compete for
 the gateway again.
 

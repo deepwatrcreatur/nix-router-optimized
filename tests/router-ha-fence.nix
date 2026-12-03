@@ -157,14 +157,15 @@ in
     with redirect_stdout(io.StringIO()):
         assert mod.cmd_ha_fence(args, False) == 0
     assert not os.path.exists(mod.HA_FENCE_FILE)
-    assert started == [["systemctl", "start", "keepalived.service"]], started
+    # --no-block: keepalived's peer wait may outlast any fixed timeout here.
+    assert started == [["systemctl", "start", "--no-block", "keepalived.service"]], started
 
-    # unfence is idempotent, and reports a keepalived that will not start.
+    # unfence is idempotent, and reports a start systemd would not queue.
     mod.run_cmd = lambda cmd, timeout=5: (1, "", "Unit failed")
     out = io.StringIO()
     with redirect_stdout(out):
         assert mod.cmd_ha_fence(args, False) == 1
-    assert "starting keepalived failed" in out.getvalue(), out.getvalue()
+    assert "queueing keepalived's start failed" in out.getvalue(), out.getvalue()
     print("fence unit checks passed")
     EOF
     touch $out

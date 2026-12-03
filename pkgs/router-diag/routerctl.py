@@ -1699,16 +1699,21 @@ def cmd_ha_fence(args, fence):
             os.remove(HA_FENCE_FILE)
         except FileNotFoundError:
             pass
-        # WHY: keepalived does not start while fenced; start it now (no-op if running).
-        rc, _, err = run_cmd(["systemctl", "start", "keepalived.service"], timeout=30)
+        # WHY: keepalived does not start while fenced; queue a start (no-op if
+        # running). --no-block: its peer wait can legitimately take
+        # peerWaitSec (60 s by default), which is not a failure.
+        rc, _, err = run_cmd(["systemctl", "start", "--no-block", "keepalived.service"], timeout=10)
         if rc != 0:
-            message = f"unfenced, but starting keepalived failed: {err.strip()}"
+            message = f"unfenced, but queueing keepalived's start failed: {err.strip()}"
             if args.json:
                 print(json.dumps({"ok": False, "fenced": False, "message": message}, indent=2))
             else:
                 print(f"{RED}{message}{NC}", file=sys.stderr)
             return 1
-        message = "unfenced: this node takes part in the election again"
+        message = (
+            "unfenced: keepalived is starting (it may first wait for the peer, up to peerWaitSec) "
+            "and this node then rejoins the election"
+        )
     payload = {"ok": True, "fenced": fence, "message": message}
     print(json.dumps(payload, indent=2) if args.json else f"{GREEN}{message}{NC}")
     return 0

@@ -312,7 +312,7 @@ mkRouterTest {
     with subtest("abort fence: unfence lets router1 rejoin and take MASTER back after preemptDelay"):
         res = json.loads(router1.succeed("routerctl ha unfence --json"))
         assert res["ok"] is True and res["fenced"] is False, res
-        router1.succeed("systemctl is-active --quiet keepalived.service")
+        router1.wait_until_succeeds("systemctl is-active --quiet keepalived.service", timeout=60)
         wait_role(router1, "master", timeout=60)
         wait_role(router2, "backup", timeout=30)
         router1.wait_until_succeeds("ip -4 addr show dev eth1 | grep -q 'inet 198.51.100.50/'", timeout=60)
