@@ -821,7 +821,7 @@ in
           forward_chain="$(${pkgs.nftables}/bin/nft -a list chain inet filter forward 2>/dev/null || true)"
           stale_handles="$(
             printf '%s\n' "$forward_chain" \
-              | ${pkgs.gnugrep}/bin/grep -E ${escapeShellArg ''(${flowtableRuleCommentPrefix}|ip protocol \{ tcp, udp \} flow add @f|ip protocol tcp flow add @f|ip protocol udp flow add @f)$''} \
+              | { ${pkgs.gnugrep}/bin/grep -E ${escapeShellArg ''(${flowtableRuleCommentPrefix}|ip protocol \{ tcp, udp \} flow add @f|ip protocol tcp flow add @f|ip protocol udp flow add @f)$''} || true; } \
               | ${pkgs.gnused}/bin/sed -n 's/.*handle \([0-9][0-9]*\)$/\1/p'
           )"
 

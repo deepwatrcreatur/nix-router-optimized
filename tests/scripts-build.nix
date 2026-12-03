@@ -135,7 +135,7 @@ in
     "router-rp-filter-reset"
     "update-geoip-blocklist"
     "apply-sqm"
-    "router-log-storage"
+    "setup-router-logs"
     "router-cloudflare-warp-setup"
     "router-dashboard-kea-lease-snapshot"
     "router-dashboard-technitium-token"
