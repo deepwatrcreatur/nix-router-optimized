@@ -998,6 +998,7 @@ def get_ha_data():
         "schema_version": SCHEMA_VERSION,
         "node": node_name,
         "generation": get_running_generation(),
+        "configuration_revision": pair_cfg.get("configuration_revision"),
         "policy_fingerprint": pair_cfg.get("policy_fingerprint"),
         "vrrp": vrrp,
         "wan": wan,
@@ -1215,12 +1216,16 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
 
     local_gen = local.get("generation")
     peer_gen = peer.get("generation") if peer_reachable else None
+    local_rev = local.get("configuration_revision")
+    peer_rev = peer.get("configuration_revision") if peer_reachable else None
     local_fp = local.get("policy_fingerprint")
     peer_fp = peer.get("policy_fingerprint") if peer_reachable else None
     # WHY: Skew is reported for operator visibility (router-bdw) but never
     # added to `checks`/`reasons`, so intentional rolling upgrades are not blocked.
+    # Compare shared `configuration_revision` rather than per-node
+    # `/run/current-system` store paths (which always differ across hostnames).
     generation_mismatch = bool(
-        peer_reachable and local_gen and peer_gen and local_gen != peer_gen
+        peer_reachable and local_rev and peer_rev and local_rev != peer_rev
     )
     policy_mismatch = bool(
         peer_reachable and local_fp and peer_fp and local_fp != peer_fp
@@ -1229,6 +1234,8 @@ def evaluate_pair_readiness(local, peer, peer_reachable, conntrack_max_age=DEFAU
         "detected": generation_mismatch or policy_mismatch,
         "generation_mismatch": generation_mismatch,
         "policy_mismatch": policy_mismatch,
+        "local_revision": local_rev,
+        "peer_revision": peer_rev,
         "local_generation": local_gen,
         "peer_generation": peer_gen,
         "local_policy_fingerprint": local_fp,

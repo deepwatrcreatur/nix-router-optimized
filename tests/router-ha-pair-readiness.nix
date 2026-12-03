@@ -208,20 +208,28 @@ in
     dns_both = mod.evaluate_pair_readiness(both_dns_down_m, both_dns_down_b, True)
     assert dns_both["ready"] is False and "dns_lag" in dns_both["reasons"], dns_both
 
-    # Pair skew (router-bdw): visible in skew object, never blocks readiness
+    # Pair skew (router-bdw): visible in skew object, never blocks readiness.
+    # Different per-node /run/current-system paths with the same shared
+    # configuration_revision must NOT report generation skew.
     m_skew = make_node("router1", "master", 100, dns_type="Primary")
     b_skew = make_node("router2", "backup", 90, dns_type="Secondary")
     m_skew["policy_fingerprint"] = "a" * 64
     b_skew["policy_fingerprint"] = "a" * 64
-    m_skew["generation"] = "/nix/store/gen-1"
-    b_skew["generation"] = "/nix/store/gen-1"
+    m_skew["generation"] = "/nix/store/aaa-router1"
+    b_skew["generation"] = "/nix/store/bbb-router2"
+    m_skew["configuration_revision"] = "rev-1"
+    b_skew["configuration_revision"] = "rev-1"
     no_skew = mod.evaluate_pair_readiness(m_skew, b_skew, True)
     assert no_skew["ready"] is True
     assert no_skew["skew"]["detected"] is False
     assert no_skew["skew"]["generation_mismatch"] is False
     assert no_skew["skew"]["policy_mismatch"] is False
+    assert no_skew["skew"]["local_generation"] == "/nix/store/aaa-router1"
+    assert no_skew["skew"]["peer_generation"] == "/nix/store/bbb-router2"
+    assert no_skew["skew"]["local_revision"] == "rev-1"
+    assert no_skew["skew"]["peer_revision"] == "rev-1"
 
-    b_skew["generation"] = "/nix/store/gen-2"
+    b_skew["configuration_revision"] = "rev-2"
     b_skew["policy_fingerprint"] = "b" * 64
     with_skew = mod.evaluate_pair_readiness(m_skew, b_skew, True)
     assert with_skew["ready"] is True, f"intentional rolling skew must not block: {with_skew}"
@@ -260,11 +268,16 @@ in
           peerName,
           extraZonesPolicy ? [ ],
           lanToWan ? true,
+          hairpinNatEnable ? false,
+          macSecurityPolicy ? "alert",
+          keaMaxResponseDelaySec ? 15,
         }:
         (lib.nixosSystem {
           system = pkgs.stdenv.hostPlatform.system;
           modules = [
             self.nixosModules.router-firewall
+            self.nixosModules.router-security-hardened
+            self.nixosModules.router-wireguard
             self.nixosModules.router-zones
             self.nixosModules.router-kea
             self.nixosModules.router-ha
@@ -278,6 +291,24 @@ in
                 lanInterfaces = [ lanNic ];
                 managementInterfaces = [ mgmtNic ];
                 inherit lanToWan;
+                hairpinNat.enable = hairpinNatEnable;
+              };
+              services.router-wireguard = {
+                enable = true;
+                interfaceName = "wg0";
+                ips = [ "10.99.0.1/24" ];
+                privateKeyFile = "/run/secrets/wg-key";
+                routeToWan = true;
+              };
+              services.router-security-hardened = {
+                enable = true;
+                macSecurity = {
+                  enable = true;
+                  policy = macSecurityPolicy;
+                  whitelists = {
+                    ${lanNic} = [ "00:11:22:33:44:55" ];
+                  };
+                };
               };
               services.router-zones = {
                 enable = true;
@@ -315,6 +346,7 @@ in
                     role = keaRole;
                     localAddress = lanIp;
                     peerAddress = peerLanIp;
+                    maxResponseDelaySec = keaMaxResponseDelaySec;
                   };
                 };
               };
@@ -404,11 +436,62 @@ in
         peerName = "elitedesk";
         lanToWan = false;
       };
+
+      fpHairpinChanged = mkNode {
+        hostName = "router";
+        role = "backup";
+        priority = 100;
+        wanNic = "enp6s17";
+        lanNic = "enp6s16";
+        mgmtNic = "ens18";
+        lanIp = "10.0.10.3";
+        peerLanIp = "10.0.10.2";
+        syncLocalIp = "192.168.100.3";
+        syncPeerIp = "192.168.100.2";
+        keaRole = "secondary";
+        peerName = "elitedesk";
+        hairpinNatEnable = true;
+      };
+
+      fpMacPolicyChanged = mkNode {
+        hostName = "router";
+        role = "backup";
+        priority = 100;
+        wanNic = "enp6s17";
+        lanNic = "enp6s16";
+        mgmtNic = "ens18";
+        lanIp = "10.0.10.3";
+        peerLanIp = "10.0.10.2";
+        syncLocalIp = "192.168.100.3";
+        syncPeerIp = "192.168.100.2";
+        keaRole = "secondary";
+        peerName = "elitedesk";
+        macSecurityPolicy = "enforce";
+      };
+
+      fpKeaTakeoverChanged = mkNode {
+        hostName = "router";
+        role = "backup";
+        priority = 100;
+        wanNic = "enp6s17";
+        lanNic = "enp6s16";
+        mgmtNic = "ens18";
+        lanIp = "10.0.10.3";
+        peerLanIp = "10.0.10.2";
+        syncLocalIp = "192.168.100.3";
+        syncPeerIp = "192.168.100.2";
+        keaRole = "secondary";
+        peerName = "elitedesk";
+        keaMaxResponseDelaySec = 30;
+      };
     in
     assert builtins.stringLength fpA == 64;
     assert fpA == fpB;
     assert fpZoneForwardChanged != fpA;
     assert fpFirewallForwardChanged != fpA;
+    assert fpHairpinChanged != fpA;
+    assert fpMacPolicyChanged != fpA;
+    assert fpKeaTakeoverChanged != fpA;
     pkgs.runCommand "router-ha-policy-fingerprint-eval" { } ''
       echo "fpA=${fpA}" > "$out"
     '';

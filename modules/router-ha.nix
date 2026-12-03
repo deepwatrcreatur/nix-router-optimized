@@ -2679,6 +2679,59 @@ in
         zonesCfg = config.services.router-zones;
         hasKea = options ? services.router-kea && (config.services.router-kea.enable or false);
         keaCfg = config.services.router-kea;
+        hasSecurity =
+          options ? services.router-security-hardened
+          && (config.services.router-security-hardened.enable or false);
+        secCfg = config.services.router-security-hardened;
+        hasOpt = options ? services.router-optimization;
+        optIfaces = if hasOpt then config.services.router-optimization.interfaces else { };
+        hasClat = options ? services.router-clat && (config.services.router-clat.enable or false);
+        clatCfg = config.services.router-clat;
+
+        wanDevs = unique (
+          (if hasFirewall then fwCfg.wanInterfaces else [ ])
+          ++ mapAttrsToList (_: iface: iface.device) (filterAttrs (_: iface: iface.role == "wan") optIfaces)
+          ++ optional (hasClat && builtins.isString clatCfg.upstreamInterface && clatCfg.upstreamInterface != "") clatCfg.upstreamInterface
+        );
+        lanDevs = filter (d: !(elem d wanDevs)) (
+          unique (
+            (if hasFirewall then fwCfg.lanInterfaces else [ ])
+            ++ mapAttrsToList (_: iface: iface.device) (filterAttrs (_: iface: iface.role == "lan") optIfaces)
+            ++ (if hasClat then clatCfg.listenInterfaces else [ ])
+          )
+        );
+        mgmtDevs = filter (d: !(elem d wanDevs) && !(elem d lanDevs)) (
+          unique (
+            (if hasFirewall then fwCfg.managementInterfaces else [ ])
+            ++ mapAttrsToList (_: iface: iface.device) (filterAttrs (_: iface: iface.role == "management") optIfaces)
+          )
+        );
+        normalizeIfaceName =
+          iface:
+          if elem iface wanDevs then
+            "<wan>"
+          else if elem iface lanDevs then
+            "<lan>"
+          else if elem iface mgmtDevs then
+            "<mgmt>"
+          else
+            iface;
+        # WHY: Modules such as router-wireguard (routeToWan), router-openvpn,
+        # router-nat64, and router-clat inject quoted local physical NIC names
+        # into extraForwardRules and other extra*Rules hooks. Replace those
+        # per-node device names with role placeholders so pairs with different
+        # physical NICs still produce an identical policy fingerprint.
+        ruleReplaceFrom = map (d: "\"${d}\"") (wanDevs ++ lanDevs ++ mgmtDevs);
+        ruleReplaceTo =
+          (map (_: "\"<wan>\"") wanDevs)
+          ++ (map (_: "\"<lan>\"") lanDevs)
+          ++ (map (_: "\"<mgmt>\"") mgmtDevs);
+        normalizeRuleText =
+          text:
+          if ruleReplaceFrom == [ ] then
+            text
+          else
+            builtins.replaceStrings ruleReplaceFrom ruleReplaceTo text;
 
         sharedPolicySpec = {
           firewall =
@@ -2698,22 +2751,52 @@ in
                 trustedUdpPorts = sort lessThan fwCfg.trustedUdpPorts;
                 enableIpv4Masquerade = fwCfg.enableIpv4Masquerade;
                 enableNat64Masquerade = fwCfg.enableNat64Masquerade;
+                hairpinNat = {
+                  enable = fwCfg.hairpinNat.enable;
+                  ipv4Cidrs = sort lessThan fwCfg.hairpinNat.ipv4Cidrs;
+                };
                 # WHY: Omit extraInputRules, extraFilterTableRules, and
                 # extraForwardEarlyRules because router-ha, router-zones, and
                 # per-node LAN fallback routes inject per-node NIC names and
-                # peer IPs into them; zone policies are hashed under `zones`.
-                extraInputEarlyRules = fwCfg.extraInputEarlyRules;
-                extraWanLocalRules = fwCfg.extraWanLocalRules;
-                extraLanLocalRules = fwCfg.extraLanLocalRules;
-                extraMgmtLocalRules = fwCfg.extraMgmtLocalRules;
-                extraForwardRules = fwCfg.extraForwardRules;
-                extraOutputRules = fwCfg.extraOutputRules;
-                extraOutputEarlyRules = fwCfg.extraOutputEarlyRules;
-                extraWanInRules = fwCfg.extraWanInRules;
-                extraLanInRules = fwCfg.extraLanInRules;
-                extraMgmtInRules = fwCfg.extraMgmtInRules;
-                extraIpv6NatRules = fwCfg.extraIpv6NatRules;
-                extraIpv6PreroutingRules = fwCfg.extraIpv6PreroutingRules;
+                # peer IPs into them; zone policies are hashed under `zones`
+                # and MAC security under `security`.
+                extraInputEarlyRules = normalizeRuleText fwCfg.extraInputEarlyRules;
+                extraWanLocalRules = normalizeRuleText fwCfg.extraWanLocalRules;
+                extraLanLocalRules = normalizeRuleText fwCfg.extraLanLocalRules;
+                extraMgmtLocalRules = normalizeRuleText fwCfg.extraMgmtLocalRules;
+                extraForwardRules = normalizeRuleText fwCfg.extraForwardRules;
+                extraOutputRules = normalizeRuleText fwCfg.extraOutputRules;
+                extraOutputEarlyRules = normalizeRuleText fwCfg.extraOutputEarlyRules;
+                extraWanInRules = normalizeRuleText fwCfg.extraWanInRules;
+                extraLanInRules = normalizeRuleText fwCfg.extraLanInRules;
+                extraMgmtInRules = normalizeRuleText fwCfg.extraMgmtInRules;
+                extraIpv6NatRules = normalizeRuleText fwCfg.extraIpv6NatRules;
+                extraIpv6PreroutingRules = normalizeRuleText fwCfg.extraIpv6PreroutingRules;
+              }
+            else
+              { enable = false; };
+          security =
+            if hasSecurity then
+              {
+                enable = true;
+                macSecurity = {
+                  enable = secCfg.macSecurity.enable;
+                  policy = secCfg.macSecurity.policy;
+                  whitelists = sort (
+                    a: b:
+                    a.interface < b.interface
+                    || (a.interface == b.interface && builtins.toJSON a.macs < builtins.toJSON b.macs)
+                  ) (
+                    mapAttrsToList (iface: macs: {
+                      interface = normalizeIfaceName iface;
+                      macs = sort lessThan (unique (map toLower macs));
+                    }) secCfg.macSecurity.whitelists
+                  );
+                };
+                egressBogonBlocking = {
+                  enable = secCfg.egressBogonBlocking.enable;
+                  ipv4Cidrs = sort lessThan secCfg.egressBogonBlocking.ipv4Cidrs;
+                };
               }
             else
               { enable = false; };
@@ -2746,6 +2829,9 @@ in
                   ha = {
                     enable = keaCfg.dhcp4.ha.enable;
                     mode = keaCfg.dhcp4.ha.mode;
+                    heartbeatDelaySec = keaCfg.dhcp4.ha.heartbeatDelaySec;
+                    maxResponseDelaySec = keaCfg.dhcp4.ha.maxResponseDelaySec;
+                    maxUnackedClients = keaCfg.dhcp4.ha.maxUnackedClients;
                   };
                 };
                 ddns =
@@ -2786,6 +2872,7 @@ in
           # SECURITY: Non-secret metadata only; never includes VRRP password or API tokens.
           environment.etc."router-ha/pair.json".text = builtins.toJSON {
             node_name = config.networking.hostName;
+            configuration_revision = config.system.configurationRevision or null;
             policy_fingerprint = sharedPolicyFingerprint;
             configured_role = cfg.role;
             priority = cfg.priority;

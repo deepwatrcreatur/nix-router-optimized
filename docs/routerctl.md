@@ -37,6 +37,8 @@ No output contains the Technitium API token or keepalived's configuration
   "schema_version": 1,
   "node": "router1",
   "generation": "/nix/store/...-nixos-system-router1-...",
+  "configuration_revision": "11391aed5be6...",
+  "policy_fingerprint": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
   "vrrp": {
     "available": true,
     "reason": null,
@@ -88,6 +90,18 @@ No output contains the Technitium API token or keepalived's configuration
 }
 ```
 
+- `configuration_revision` comes from `system.configurationRevision` (stored in
+  `/etc/router-ha/pair.json`) so both nodes of a pair can compare a shared
+  deployment revision while `generation` retains each node's individual
+  `/run/current-system` store path as diagnostic metadata.
+- `policy_fingerprint` is the 64-character SHA-256 digest of
+  `services.router-ha.sharedPolicyFile` (stored in `/etc/router-ha/pair.json`).
+  It covers shared `firewall` (including `hairpinNat` and interface-normalized
+  `extra*Rules`), `security` (`router-security-hardened` `macSecurity` and
+  `egressBogonBlocking`), `zones`, `kea` (including DHCPv4 HA mode, heartbeat,
+  and takeover settings), and `vrrp` policy while excluding per-node fields
+  (`hostName`, VRRP role/priority, physical NIC names, and unicast/conntrack/Kea
+  peer addresses).
 - `vrrp.role` comes from `/run/router-ha/role` (`master`, `backup` or
   `fault`), and `role_since` is when it last changed (Unix time). A stopped
   keepalived leaves `backup` there (its stop hook demotes the node), so
@@ -114,6 +128,17 @@ maintenance handover readiness:
   "reasons": [],
   "checks": [],
   "peer_reachable": true,
+  "skew": {
+    "detected": false,
+    "generation_mismatch": false,
+    "policy_mismatch": false,
+    "local_revision": "11391aed5be6...",
+    "peer_revision": "11391aed5be6...",
+    "local_generation": "/nix/store/...-nixos-system-router1-...",
+    "peer_generation": "/nix/store/...-nixos-system-router2-...",
+    "local_policy_fingerprint": "9f86d081...",
+    "peer_policy_fingerprint": "9f86d081..."
+  },
   "local": { "...": "same shape as routerctl ha --json" },
   "peer": { "...": "same shape as routerctl ha --json" }
 }
@@ -122,6 +147,15 @@ maintenance handover readiness:
 - **Invariant:** Maintenance readiness is strictly read-only and **never feeds
   keepalived VRRP election**. A failed check blocks planned handover / rolling
   upgrades without causing an unscheduled failover.
+- **Pair skew (`skew`):** Reported for operator visibility (and shown on the
+  `Skew:` line of human-readable `routerctl ha --pair` output), **strictly
+  non-blocking** — `generation_mismatch` and `policy_mismatch` are never added
+  to `reasons` and never fail `ready` or `routerctl ha handover`, so intentional
+  rolling upgrades can proceed cleanly. `generation_mismatch` compares
+  `configuration_revision` (returning `false` when unset on either node) while
+  keeping per-node `/run/current-system` store paths in `local_generation` and
+  `peer_generation`. `policy_mismatch` compares each node's
+  `policy_fingerprint`.
 - Reason codes emitted in `reasons` (with per-node details in `checks`):
   - `peer_unreachable` — peer status endpoint did not respond with valid JSON.
   - `vrrp_unavailable`, `vrrp_inactive`, `vrrp_fault`, `vrrp_split_brain`,
