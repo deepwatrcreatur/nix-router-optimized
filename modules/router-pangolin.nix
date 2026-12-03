@@ -171,6 +171,8 @@ in
           EnvironmentFile = lib.mkForce [ "-${cfg.environmentFile}" ];
         };
 
+        # WHY: pangolin is an upstream NixOS unit; do not force
+        # enableStrictShellChecks on its upstream preStart body.
         preStart = lib.mkBefore ''
           # Ensure secret file exists. umask 077 so it is never group- or
           # world-readable, not even before the chmod.

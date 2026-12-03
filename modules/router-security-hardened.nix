@@ -239,6 +239,7 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
         };
+        enableStrictShellChecks = true;
         script = ''
           # rp_filter target for all: ${toString rpFilterValue}
           for f in /proc/sys/net/ipv4/conf/*/rp_filter; do
@@ -306,6 +307,7 @@ in
             Type = "oneshot";
             RemainAfterExit = true;
           };
+          enableStrictShellChecks = true;
           script = ''
             set -euo pipefail
 
@@ -320,7 +322,8 @@ in
             }
             trap cleanup EXIT
 
-            for country in ${concatStringsSep " " cfg.geoIpBlocking.blockedCountries}; do
+            countries=( ${escapeShellArgs cfg.geoIpBlocking.blockedCountries} )
+            for country in "''${countries[@]}"; do
               if ${pkgs.curl}/bin/curl -fsS "https://www.ipdeny.com/ipblocks/data/countries/$country.zone" >> "$tmp_file"; then
                 success_count=$((success_count + 1))
               fi

@@ -224,6 +224,7 @@ in
         RestartSec = "60s";
       };
 
+      enableStrictShellChecks = true;
       script = ''
         ${blockListScript}
       '';

@@ -127,4 +127,64 @@ in
       };
     }
   ];
+
+  # Builds all module-owned systemd units with enableStrictShellChecks = true
+  # across firewall, security-hardened, sqm, log-storage, cloudflare-warp, and dashboard.
+  router-modules-scripts-build-strict = eval.mkNixosUnitsBuildCheck "router-modules-scripts-strict" [
+    "router-firewall-flowtable"
+    "router-rp-filter-reset"
+    "update-geoip-blocklist"
+    "apply-sqm"
+    "setup-router-logs"
+    "router-cloudflare-warp-setup"
+    "router-dashboard-kea-lease-snapshot"
+    "router-dashboard-technitium-token"
+  ] [
+    self.nixosModules.router-firewall
+    self.nixosModules.router-security-hardened
+    self.nixosModules.router-sqm
+    self.nixosModules.router-log-storage
+    self.nixosModules.router-cloudflare-warp
+    self.nixosModules.router-dashboard
+    self.nixosModules.router-kea
+    self.nixosModules.router-technitium
+    firewall
+    {
+      services.router-firewall.flowtable.enable = true;
+      services.router-security-hardened = {
+        enable = true;
+        geoIpBlocking = {
+          enable = true;
+          blockedCountries = [ "cn" ];
+        };
+      };
+      services.router-sqm = {
+        enable = true;
+        interfaces = [
+          {
+            device = "wan0";
+            bandwidthIngress = "500mbit";
+            bandwidthEgress = "50mbit";
+          }
+        ];
+      };
+      services.router-log-storage = {
+        enable = true;
+        device = "/dev/disk/by-label/router-logs";
+      };
+      services.router-cloudflare-warp.enable = true;
+      services.router-dashboard.enable = true;
+      services.router-kea = {
+        enable = true;
+        exporter.enable = false;
+        dhcp4 = {
+          interfaces = [ "lan0" ];
+          subnet = "10.10.10.0/24";
+          gatewayAddress = "10.10.10.1";
+          poolRanges = [ { start = "10.10.10.100"; end = "10.10.10.199"; } ];
+        };
+      };
+      services.router-technitium.enable = true;
+    }
+  ];
 }

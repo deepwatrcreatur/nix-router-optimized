@@ -1188,6 +1188,7 @@ in {
           RestrictSUIDSGID = true;
           SystemCallArchitectures = "native";
         };
+        enableStrictShellChecks = true;
         script = ''
           set -euo pipefail
           tmp="$(${pkgs.coreutils}/bin/mktemp /run/router-dashboard/kea-dhcp4.leases.XXXXXX)"
@@ -1268,6 +1269,7 @@ in {
           RestrictSUIDSGID = true;
           SystemCallArchitectures = "native";
         };
+        enableStrictShellChecks = true;
         script = ''
           set -euo pipefail
           src=${lib.escapeShellArg technitiumRuntimeApiTokenPath}

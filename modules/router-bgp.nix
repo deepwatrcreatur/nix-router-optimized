@@ -467,6 +467,8 @@ in
 
     networking.firewall.allowedTCPPorts = mkIf (!firewallEnabled) [ 179 ];
 
+    # WHY: frr is an upstream NixOS unit; do not force enableStrictShellChecks
+    # on upstream preStart/postStart bodies outside this repo.
     systemd.services.frr = mkIf (neighborSecrets != [ ]) {
       preStart = preStartSecretMaterialization;
       restartTriggers = map (secret: secret.passwordFile) neighborSecrets;

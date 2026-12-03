@@ -57,6 +57,7 @@ in
         Type = "oneshot";
         RemainAfterExit = true;
       };
+      enableStrictShellChecks = true;
       script = concatMapStringsSep "\n" (iface: ''
         echo "Applying SQM to ${iface.device}..."
         # Clear existing qdiscs

@@ -503,6 +503,7 @@ in
         StateDirectory = "technitium-sync-static-hosts";
       };
 
+      enableStrictShellChecks = true;
       script = let
         # WHY: without router-technitium, keep the historical
         # technitium-api-key age secret as the fallback.
@@ -524,7 +525,7 @@ in
       ''
         set -euo pipefail
 
-        for i in {1..30}; do
+        for _ in {1..30}; do
           if ${pkgs.curl}/bin/curl -s http://localhost:5380/api/dns/status >/dev/null 2>&1; then
             break
           fi

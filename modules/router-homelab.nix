@@ -242,6 +242,8 @@ in
         };
       };
 
+      # WHY: netdata is an upstream NixOS unit; our preStart delegates to
+      # waitForListenAddressScript (checked by writeCheckedShellScript).
       systemd.services.netdata = mkIf (cfg.enableNetdata && cfg.waitForListenAddress && defaultListenAddress != "0.0.0.0") {
         after = [ "network-online.target" ];
         wants = [ "network-online.target" ];

@@ -1220,6 +1220,8 @@ in
     # Generate a random admin password on first boot and store it persistently.
     # The file survives reboots in grafanaDataDir (/var/lib/grafana by default).
     # To rotate: delete the file and restart grafana.
+    # WHY: grafana and prometheus are upstream NixOS units whose own preStart
+    # bodies are outside this repo; do not force enableStrictShellChecks on them.
     systemd.services.grafana.preStart = ''
       if [ ! -f "${cfg.grafanaDataDir}/.admin-password" ]; then
         ${pkgs.openssl}/bin/openssl rand -base64 24 > "${cfg.grafanaDataDir}/.admin-password"

@@ -179,6 +179,7 @@ in
         RemainAfterExit = true;
       };
 
+      enableStrictShellChecks = true;
       script = ''
         ${setupScript}
       '';
