@@ -721,3 +721,26 @@ node goes down, `routerctl ha --pair` flags `preferred_node_service_unavailable`
 `/metrics` sets `router_ha_preferred_node_service_up{service=...,preferred_node=...}`
 to `0`, and `RouterHaPreferredNodeServiceUnavailable` fires.
 
+## VPN Continuity Across Failover
+
+`nix-router-optimized` does not synchronize live IPsec SAs or WireGuard
+ephemeral Noise sessions between nodes. Instead, both VPN types recover
+automatically after VRRP moves the VIP to the new `MASTER`, as measured in
+`checks.x86_64-linux.vm-router-ha-vpn-failover` across an ungraceful `MASTER`
+power cut (`router1.crash()`):
+
+| Tunnel | HA Pattern | Measured Recovery (VM power cut) |
+| --- | --- | --- |
+| VRRP VIP (`10.0.10.1`) | Keepalived unicast VRRP (`advert_int = 1`) | `3.46s` |
+| Route-based IPsec (`router-ipsec`) | `strongswan-swanctl.service` in `singleActiveUnits`, `local.address = VIP`, `initiate = true` | `5.85s` (IKEv2 + Child SA + ping) |
+| WireGuard (`wg0`) | Shared static private key on both nodes, peer endpoint on VIP (`persistentKeepalive = 5`) | `~16.0s` (`32` lost 0.5s pings; Noise dead-peer re-handshake) |
+
+- **IPsec:** Keep `strongswan-swanctl.service` in `services.router-ha.singleActiveUnits`
+  (with `systemd.services.strongswan-swanctl.wantedBy = lib.mkForce [ ];`) so
+  only the `MASTER` initiates IKEv2 from the VIP. On failover, the promoted
+  node starts strongSwan and re-establishes the SA within seconds.
+- **WireGuard:** Both nodes share the same private key and tunnel address, with
+  peers targeting the VRRP VIP. Because ephemeral Noise session keys are not
+  replicated, an unassisted peer experiences a ~15–18s pause until WireGuard's
+  dead-peer timer triggers a fresh handshake with the new `MASTER`.
+
