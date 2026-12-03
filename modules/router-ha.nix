@@ -296,6 +296,23 @@ let
   hasRouterBgp = hasAttrByPath [ "services" "router-bgp" "enable" ] options;
   hasRouterNdpProxy = hasAttrByPath [ "services" "router-ndp-proxy" "enable" ] options;
   hasRouterKea = hasAttrByPath [ "services" "router-kea" "enable" ] options;
+  hasRouterPangolin = hasAttrByPath [ "services" "router-pangolin" "enable" ] options;
+  pangolinEnabled = hasRouterPangolin && (config.services.router-pangolin.enable or false);
+  normalizeUnitName = u: if hasSuffix ".service" u then u else "${u}.service";
+  serviceClassUnits = mapAttrsToList (_: sc: {
+    unit = normalizeUnitName sc.unit;
+    inherit (sc) haClass;
+  }) cfg.serviceClasses;
+  unclassifiedSingleActiveUnits = filter (
+    u:
+    let
+      norm = normalizeUnitName u;
+    in
+    !(any (sc: sc.unit == norm && sc.haClass == "single-active") serviceClassUnits)
+  ) cfg.singleActiveUnits;
+  invalidPreferredNodeServices = attrNames (
+    filterAttrs (_: sc: sc.haClass == "preferred-node-only" && (sc.preferredNode == null || sc.preferredNode == "")) cfg.serviceClasses
+  );
   keaHaEnabled =
     hasRouterKea
     && (config.services.router-kea.enable or false)
@@ -1325,6 +1342,46 @@ in
       '';
     };
 
+    serviceClasses = mkOption {
+      type = types.attrsOf (types.submodule ({ name, ... }: {
+        options = {
+          haClass = mkOption {
+            type = types.enum [ "gateway-ha" "single-active" "preferred-node-only" ];
+            description = ''
+              HA ownership class for this service:
+              - `gateway-ha`: active/replicated on both nodes (keepalived, conntrackd, Kea HA).
+              - `single-active`: runs only on the current VRRP MASTER (`singleActiveUnits`).
+              - `preferred-node-only`: pinned to one node that holds local state (e.g. Pangolin/gerbil DB and WireGuard key).
+            '';
+          };
+          unit = mkOption {
+            type = types.str;
+            default = normalizeUnitName name;
+            defaultText = literalExpression ''if lib.hasSuffix ".service" name then name else "''${name}.service"'';
+            description = "Systemd unit name for this service.";
+          };
+          preferredNode = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            description = "Required for `preferred-node-only` services: hostname of the node owning the service.";
+          };
+          description = mkOption {
+            type = types.str;
+            default = "";
+            description = "Optional operator note describing the service's HA behavior.";
+          };
+        };
+      }));
+      default = { };
+      description = ''
+        HA ownership classification for enabled services on this router pair.
+        Built-in HA services and `singleActiveUnits` are classified
+        automatically; consumers can declare additional `preferred-node-only`
+        services so `routerctl ha --pair` and Prometheus alert when their
+        preferred node goes down.
+      '';
+    };
+
     vrrpNetwork = mkOption {
       type = types.nullOr types.str;
       default = autoVrrpNetwork;
@@ -1737,7 +1794,66 @@ in
             choose one DHCP model (see docs/router-dhcp-single-active.md).
           '';
         }
+        {
+          assertion = unclassifiedSingleActiveUnits == [ ];
+          message = "services.router-ha.singleActiveUnits contains units without a matching single-active entry in services.router-ha.serviceClasses: ${concatStringsSep ", " unclassifiedSingleActiveUnits}.";
+        }
+        {
+          assertion = invalidPreferredNodeServices == [ ];
+          message = "services.router-ha.serviceClasses preferred-node-only services must set preferredNode: ${concatStringsSep ", " invalidPreferredNodeServices}.";
+        }
       ];
+
+      # Automatically classify built-in HA services and singleActiveUnits (mkDefault
+      # so consumers can override descriptions or declare preferred-node-only units).
+      services.router-ha.serviceClasses =
+        {
+          keepalived = {
+            haClass = mkDefault "gateway-ha";
+            unit = mkDefault "keepalived.service";
+            description = mkDefault "VRRP election and virtual IP ownership";
+          };
+        }
+        // optionalAttrs cts.enable {
+          conntrackd = {
+            haClass = mkDefault "gateway-ha";
+            unit = mkDefault "conntrackd.service";
+            description = mkDefault "Stateful connection tracking replication";
+          };
+        }
+        // optionalAttrs keaHaEnabled {
+          kea-dhcp4 = {
+            haClass = mkDefault "gateway-ha";
+            unit = mkDefault "kea-dhcp4-server.service";
+            description = mkDefault "Kea DHCPv4 hot-standby HA";
+          };
+        }
+        // optionalAttrs ndpProxySingleActiveOwner {
+          router-ndp-proxy = {
+            haClass = mkDefault "single-active";
+            unit = mkDefault "router-ndp-proxy.service";
+            description = mkDefault "NDP proxy active only on VRRP MASTER";
+          };
+        }
+        // optionalAttrs pangolinEnabled {
+          pangolin = {
+            haClass = mkDefault "preferred-node-only";
+            unit = mkDefault "pangolin.service";
+            preferredNode = mkDefault config.networking.hostName;
+            description = mkDefault "Pangolin/gerbil state and WireGuard key pinned to preferred node";
+          };
+        }
+        // listToAttrs (map (u:
+          let
+            norm = normalizeUnitName u;
+            key = removeSuffix ".service" norm;
+          in
+          nameValuePair key {
+            haClass = mkDefault "single-active";
+            unit = mkDefault norm;
+            description = mkDefault "Single-active unit managed by VRRP MASTER";
+          }
+        ) cfg.singleActiveUnits);
 
       warnings =
         optional (cfg.vrrpPassword != null)
@@ -2433,6 +2549,12 @@ in
             virtual_ip = cfg.virtualIp;
             peer_address = effectivePeerAddr;
             pair_status_port = ps.port;
+            service_classes = mapAttrs (_: sc: {
+              ha_class = sc.haClass;
+              unit = normalizeUnitName sc.unit;
+              preferred_node = sc.preferredNode;
+              description = sc.description;
+            }) cfg.serviceClasses;
             wan = {
               enabled = cfg.wan.enable;
               interface = if cfg.wan.enable then cfg.wan.interface else null;

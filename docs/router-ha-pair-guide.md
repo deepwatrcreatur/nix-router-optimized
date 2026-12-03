@@ -688,4 +688,35 @@ loads alert rules for:
 - `RouterHaConntrackSyncStale` (conntrackd sync age exceeds `conntrackSyncStaleSec`)
 - `RouterHaKeaPartnerDown` (Kea DHCPv4 HA in `partner-down` state)
 - `RouterHaPartitionGuardActive` (partition guard latched FAULT safe mode)
+- `RouterHaPreferredNodeServiceUnavailable` (a `preferred-node-only` service's preferred node is unreachable or its unit is inactive)
+
+## Service HA Classification (`serviceClasses`)
+
+Every service on an HA router pair falls into one of three explicit ownership
+classes in `services.router-ha.serviceClasses`:
+
+- `gateway-ha`: active/replicated on both nodes (`keepalived`, `conntrackd`,
+  `kea-dhcp4`).
+- `single-active`: runs only on the current VRRP `MASTER` (all
+  `singleActiveUnits`, plus `router-ndp-proxy` when `singleActiveOwner` is
+  enabled). Evaluation asserts that every unit in `singleActiveUnits` has a
+  matching `single-active` classification.
+- `preferred-node-only`: pinned to one specific node that owns local state
+  such as a database or WireGuard private key (for example `pangolin` /
+  `gerbil`). Must set `preferredNode` to the owning node's hostname.
+
+```nix
+services.router-ha.serviceClasses.pangolin = {
+  haClass = "preferred-node-only";
+  unit = "pangolin.service";
+  preferredNode = "router1";
+  description = "Pangolin/gerbil DB and WireGuard key on router1";
+};
+```
+
+`routerctl ha --pair` reports every classified service's HA class and
+availability across the pair. When a `preferred-node-only` service's preferred
+node goes down, `routerctl ha --pair` flags `preferred_node_service_unavailable`,
+`/metrics` sets `router_ha_preferred_node_service_up{service=...,preferred_node=...}`
+to `0`, and `RouterHaPreferredNodeServiceUnavailable` fires.
 

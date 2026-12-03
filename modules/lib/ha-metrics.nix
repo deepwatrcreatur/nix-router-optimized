@@ -23,6 +23,7 @@
   - `wanPdPrefixCount`: `router_ha_wan_pd_prefix_count` — number of delegated IPv6 prefixes on WAN.
   - `forwardingRecoveredTimestampSeconds`: `router_ha_forwarding_recovered_timestamp_seconds{family}` — Unix timestamp when per-family forwarding recovered after promotion.
   - `forwardingRecoveryDurationSeconds`: `router_ha_forwarding_recovery_duration_seconds{family}` — seconds from MASTER promotion to per-family forwarding recovery.
+  - `preferredNodeServiceUp`: `router_ha_preferred_node_service_up{service,preferred_node}` — `1` when a `preferred-node-only` service is active on its preferred node, `0` when the node is down or the unit is inactive.
 */
 {
   eventSyslogTag = "router-ha-event";
@@ -43,6 +44,7 @@
     wanPdPrefixCount = "router_ha_wan_pd_prefix_count";
     forwardingRecoveredTimestampSeconds = "router_ha_forwarding_recovered_timestamp_seconds";
     forwardingRecoveryDurationSeconds = "router_ha_forwarding_recovery_duration_seconds";
+    preferredNodeServiceUp = "router_ha_preferred_node_service_up";
   };
 
   alerts = {
@@ -52,5 +54,6 @@
     conntrackSyncStale = "RouterHaConntrackSyncStale";
     keaPartnerDown = "RouterHaKeaPartnerDown";
     partitionGuardActive = "RouterHaPartitionGuardActive";
+    preferredNodeServiceUnavailable = "RouterHaPreferredNodeServiceUnavailable";
   };
 }
