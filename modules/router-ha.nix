@@ -2301,9 +2301,9 @@ in
       };
 
       # WHY: conntrackd-resync only runs 4 times at boot. Continuously refresh
-      # /run/router-ha/conntrack-last-sync from live replication traffic (with a
-      # lightweight `conntrackd -n` probe on idle links) so staleness alerts only
-      # fire when peer replication genuinely stops.
+      # /run/router-ha/conntrack-last-sync from received replication traffic.
+      # FTFW sends keepalives on idle links; do not request a full table dump
+      # from the peer just to check whether the link is alive.
       systemd.services.conntrackd-sync-heartbeat = {
         description = "Refresh conntrackd last-sync timestamp from live replication evidence";
         after = [ "conntrackd.service" ];
@@ -2315,18 +2315,13 @@ in
           pkt_file=${escapeShellArg "${runtimeDir}/conntrack-pkt-count"}
           sync_file=${escapeShellArg "${runtimeDir}/conntrack-last-sync"}
           read_recv() {
-            ${cts.package}/bin/conntrackd -C ${conntrackdConf} -s network 2>/dev/null \
-              | ${pkgs.gawk}/bin/awk '/packets recv/ { print $NF; exit }'
+            # conntrack-tools prints the count first, e.g. "123 Pckts recv".
+            ${pkgs.coreutils}/bin/timeout 10 ${cts.package}/bin/conntrackd -C ${conntrackdConf} -s network 2>/dev/null \
+              | ${pkgs.gawk}/bin/awk '$1 ~ /^[0-9]+$/ && $2 == "Pckts" && $3 == "recv" { count = $1 } END { if (count != "") print count; else exit 1 }'
           }
           prev_recv=$(${pkgs.coreutils}/bin/cat "$pkt_file" 2>/dev/null || echo 0)
           cur_recv=$(read_recv || true)
           [ -n "$cur_recv" ] || exit 0
-          if [ "$cur_recv" -le "$prev_recv" ]; then
-            ${pkgs.coreutils}/bin/timeout 10 ${cts.package}/bin/conntrackd -C ${conntrackdConf} -n >/dev/null 2>&1 || true
-            ${pkgs.coreutils}/bin/sleep 1
-            cur_recv=$(read_recv || true)
-            [ -n "$cur_recv" ] || exit 0
-          fi
           ${pkgs.coreutils}/bin/install -d -m 0755 ${escapeShellArg runtimeDir}
           if [ "$cur_recv" -gt "$prev_recv" ]; then
             ${pkgs.coreutils}/bin/date +%s > "$sync_file.tmp"

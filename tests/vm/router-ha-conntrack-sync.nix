@@ -217,6 +217,15 @@ mkRouterTest {
             timeout=30,
         )
 
+    with subtest("heartbeat records genuine conntrackd receive traffic"):
+        # Isolate the heartbeat from the boot-only resync timestamp writer.
+        router2.succeed("systemctl stop conntrackd-sync-heartbeat.timer conntrackd-resync.service")
+        router2.succeed("rm -f /run/router-ha/conntrack-last-sync /run/router-ha/conntrack-pkt-count")
+        router2.succeed("systemctl start conntrackd-sync-heartbeat.service")
+        router2.succeed("test $(cat /run/router-ha/conntrack-last-sync) -gt 0")
+        router2.succeed("test $(cat /run/router-ha/conntrack-pkt-count) -gt 0")
+        router2.succeed("systemctl start conntrackd-sync-heartbeat.timer")
+
     with subtest("a restarted BACKUP gets the offloaded flow by bulk resync"):
         # GOTCHA: a bulk resync copies router1's kernel table, offload bits
         # included (docs/router-ha-pair-guide.md#connection-state-sync).
