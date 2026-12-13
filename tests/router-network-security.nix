@@ -22,6 +22,21 @@ let
       ipv4Address = "10.10.10.1/24";
     };
   };
+  profileBase = {
+    services.router-firewall = {
+      enable = true;
+      wanInterfaces = [ "wan0" ];
+      lanInterfaces = [ "lan0" "iot0" ];
+    };
+    services.router-zones = {
+      enable = true;
+      zones = {
+        wan.interfaces = [ "wan0" ];
+        lan.interfaces = [ "lan0" ];
+        iot.interfaces = [ "iot0" ];
+      };
+    };
+  };
 in
 {
   router-network-security-suricata-eval = eval.mkNixosEvalCheck "router-network-security-suricata" [
@@ -335,6 +350,150 @@ in
       services.router-network-security = {
         enable = true;
         suricata.evebox.enable = true;
+      };
+    }
+  ];
+
+  # router-h99: inspection profiles on router-zones zone pairs.
+  router-network-security-profiles-eval = eval.mkNixosEvalCheck "router-network-security-profiles" [
+    self.nixosModules.router-firewall
+    self.nixosModules.router-networking
+    self.nixosModules.router-zones
+    self.nixosModules.router-network-security
+    profileBase
+    {
+      services.router-network-security = {
+        enable = true;
+        suricata = {
+          enable = true;
+          captureBackend = "af-packet";
+          profiles.iot-egress = {
+            fromZone = "iot";
+            toZone = "wan";
+            rules = [ ''alert tcp any any -> any any (msg:"iot beacon"; content:"BEACON"; sid:9000001; rev:1;)'' ];
+          };
+        };
+      };
+    }
+    ({ config, ... }: {
+      assertions = [
+        {
+          assertion = map (a: a.interface) config.services.suricata.settings.af-packet == [ "iot0" "wan0" ];
+          message = "profiles should limit Suricata capture to the interfaces of the profile zones.";
+        }
+        {
+          assertion = config.services.router-firewall.flowtable.excludeInterfaces == [ "iot0" "wan0" ];
+          message = "profile interfaces must be excluded from the router-firewall flowtable.";
+        }
+        {
+          assertion = lib.hasInfix "content:\"BEACON\"" config.environment.etc."suricata/router-profiles.rules".text;
+          message = "profile rules must be written to the local rules file.";
+        }
+        {
+          assertion = builtins.elem "/etc/suricata/router-profiles.rules" config.services.suricata.settings."rule-files";
+          message = "Suricata must load the profile rules file.";
+        }
+        {
+          assertion = builtins.elem "suricata.rules" config.services.suricata.settings."rule-files";
+          message = "the packaged/updated rule set must stay loaded next to the profile rules.";
+        }
+      ];
+    })
+  ];
+
+  router-network-security-profiles-flowtable-script-eval = eval.mkNixosEvalCheck "router-network-security-profiles-flowtable-script" [
+    self.nixosModules.router-firewall
+    self.nixosModules.router-networking
+    self.nixosModules.router-zones
+    self.nixosModules.router-network-security
+    profileBase
+    {
+      services.router-network-security = {
+        enable = true;
+        suricata = {
+          enable = true;
+          profiles.iot-egress = { fromZone = "iot"; toZone = "wan"; };
+        };
+      };
+    }
+    ({ config, ... }: {
+      assertions = [
+        {
+          # lan0 is outside every profile, so it stays the only offloaded device.
+          assertion = lib.hasInfix "configured_ifaces=(lan0)" config.systemd.services.router-firewall-flowtable.script;
+          message = "the flowtable must keep only interfaces outside the inspected zones.";
+        }
+      ];
+    })
+  ];
+
+  router-network-security-profiles-without-zones-fails-eval = eval.mkNixosAssertionFailureCheck "router-network-security-profiles-without-zones" "needs services.router-zones" [
+    self.nixosModules.router-firewall
+    self.nixosModules.router-network-security
+    firewallBase
+    {
+      services.router-network-security = {
+        enable = true;
+        suricata = {
+          enable = true;
+          profiles.p = { fromZone = "iot"; toZone = "wan"; };
+        };
+      };
+    }
+  ];
+
+  router-network-security-profiles-unknown-zone-fails-eval = eval.mkNixosAssertionFailureCheck "router-network-security-profiles-unknown-zone" "that router-zones does not define" [
+    self.nixosModules.router-firewall
+    self.nixosModules.router-networking
+    self.nixosModules.router-zones
+    self.nixosModules.router-network-security
+    profileBase
+    {
+      services.router-network-security = {
+        enable = true;
+        suricata = {
+          enable = true;
+          profiles.p = { fromZone = "iot"; toZone = "nowhere"; };
+        };
+      };
+    }
+  ];
+
+  router-network-security-profiles-drop-rule-fails-eval = eval.mkNixosAssertionFailureCheck "router-network-security-profiles-drop-rule" "accepts only single-line `alert` rules" [
+    self.nixosModules.router-firewall
+    self.nixosModules.router-networking
+    self.nixosModules.router-zones
+    self.nixosModules.router-network-security
+    profileBase
+    {
+      services.router-network-security = {
+        enable = true;
+        suricata = {
+          enable = true;
+          profiles.p = {
+            fromZone = "iot";
+            toZone = "wan";
+            rules = [ ''drop tcp any any -> any any (msg:"inline block"; sid:9000002; rev:1;)'' ];
+          };
+        };
+      };
+    }
+  ];
+
+  router-network-security-profiles-uncaptured-interface-fails-eval = eval.mkNixosAssertionFailureCheck "router-network-security-profiles-uncaptured-interface" "that `interfaces` does not capture" [
+    self.nixosModules.router-firewall
+    self.nixosModules.router-networking
+    self.nixosModules.router-zones
+    self.nixosModules.router-network-security
+    profileBase
+    {
+      services.router-network-security = {
+        enable = true;
+        interfaces = [ "wan0" ];
+        suricata = {
+          enable = true;
+          profiles.p = { fromZone = "iot"; toZone = "wan"; };
+        };
       };
     }
   ];

@@ -26,6 +26,9 @@ let
     else
       { };
 
+  zonesCfg =
+    if hasRouterOption [ "services" "router-zones" "zones" ] then config.services.router-zones else { };
+
   routedInterfaces =
     if hasRouterOption [ "services" "router-networking" "routedInterfaces" ] then
       config.services.router-networking.routedInterfaces or { }
@@ -46,6 +49,36 @@ let
 
   derivedInterfaces = unique (filter (iface: iface != null && iface != "") (optimizationCaptureInterfaces ++ firewallCaptureInterfaces));
   effectiveInterfaces = if cfg.interfaces != [ ] then cfg.interfaces else derivedInterfaces;
+
+  # Inspection profiles (router-h99): a profile names a zone pair whose
+  # traffic Suricata inspects, alert-only.
+  profileList = mapAttrsToList (name: profile: profile // { inherit name; }) cfg.suricata.profiles;
+  zoneInterfaces = zone: (zonesCfg.zones or { }).${zone}.interfaces or [ ];
+  profileInterfaces = unique (
+    concatMap (profile: zoneInterfaces profile.fromZone ++ zoneInterfaces profile.toZone) profileList
+  );
+  # WHY: with profiles and no explicit `interfaces`, Suricata watches only the
+  # profile zones; Snort and Zeek keep their own interface selection.
+  suricataInterfaces =
+    if cfg.interfaces == [ ] && profileInterfaces != [ ] then profileInterfaces else effectiveInterfaces;
+  profileRulesPath = "/etc/suricata/router-profiles.rules";
+  profileRulesText =
+    concatStringsSep "\n" (
+      concatMap (
+        profile: [ "# profile ${profile.name}: ${profile.fromZone} -> ${profile.toZone}" ] ++ profile.rules
+      ) profileList
+    )
+    + "\n";
+  isAlertRule = rule: builtins.match "[[:space:]]*alert[[:space:]][^\n]*" rule != null;
+
+  # WHY: the firewall module is optional. An mkIf alone still makes Nix
+  # check the option path when the firewall module has not been imported.
+  flowtableExclusions = optionalAttrs (
+    hasRouterOption [ "services" "router-firewall" "flowtable" "excludeInterfaces" ]
+  ) {
+    # INVARIANT: the flowtable fast path can only start on its ingress devices.
+    services.router-firewall.flowtable.excludeInterfaces = mkIf (profileInterfaces != [ ]) profileInterfaces;
+  };
 
   derivedHomeNetworks = mapAttrsToList (_name: iface: iface.ipv4Address) routedInterfaces;
   effectiveHomeNetworks =
@@ -296,6 +329,56 @@ in
         };
       };
 
+      profiles = mkOption {
+        type = types.attrsOf (
+          types.submodule {
+            options = {
+              fromZone = mkOption {
+                type = types.str;
+                description = "Source `services.router-zones` zone of the inspected pair.";
+              };
+
+              toZone = mkOption {
+                type = types.str;
+                description = "Destination `services.router-zones` zone of the inspected pair.";
+              };
+
+              rules = mkOption {
+                type = types.listOf types.str;
+                default = [ ];
+                example = [
+                  ''alert tcp any any -> any any (msg:"iot to wan beacon"; content:"BEACON"; sid:9000001; rev:1;)''
+                ];
+                description = ''
+                  Local Suricata rules loaded for this profile, one `alert` rule
+                  per entry. Only `alert` rules are accepted: profiles are
+                  alert-only. Suricata has a single detection engine, so a rule
+                  applies to every interface of every profile; scope it with
+                  addresses, or use the `in_iface` field of the EVE alert.
+                '';
+              };
+            };
+          }
+        );
+        default = { };
+        example = literalExpression ''
+          {
+            iot-egress = {
+              fromZone = "iot";
+              toZone = "wan";
+            };
+          }
+        '';
+        description = ''
+          Named, alert-only inspection profiles on `services.router-zones` zone
+          pairs. Suricata then captures only the interfaces of the zones named
+          here (unless `interfaces` is set), and those interfaces are removed
+          from the router-firewall flowtable so offload cannot hide long-lived
+          flows from inspection. Inline blocking (NFQUEUE/IPS) is not
+          supported. See docs/router-network-security.md#inspection-profiles.
+        '';
+      };
+
       extraSettings = mkOption {
         type = types.attrs;
         default = { };
@@ -440,7 +523,7 @@ in
     };
   };
 
-  config = mkIf cfg.enable {
+  config = mkIf cfg.enable (mkMerge [ flowtableExclusions {
     assertions = [
       {
         assertion = cfg.suricata.enable || cfg.snort.enable || cfg.zeek.enable;
@@ -454,7 +537,33 @@ in
         assertion = effectiveInterfaces != [ ];
         message = "router-network-security: set interfaces explicitly or provide router-firewall/router-optimizations interface data to derive them.";
       }
-    ];
+      {
+        assertion = cfg.suricata.profiles == { } || cfg.suricata.enable;
+        message = "router-network-security: suricata.profiles requires suricata.enable.";
+      }
+      {
+        assertion = cfg.suricata.profiles == { } || (config.services.router-zones.enable or false);
+        message = "router-network-security: suricata.profiles needs services.router-zones (import and enable it).";
+      }
+    ]
+    ++ concatMap (profile: [
+      {
+        assertion =
+          cfg.suricata.profiles == { }
+          || (hasAttr profile.fromZone (zonesCfg.zones or { }) && hasAttr profile.toZone (zonesCfg.zones or { }));
+        message = "router-network-security: profile '${profile.name}' names a zone (${profile.fromZone} -> ${profile.toZone}) that router-zones does not define.";
+      }
+      {
+        assertion = all (iface: elem iface suricataInterfaces) (
+          zoneInterfaces profile.fromZone ++ zoneInterfaces profile.toZone
+        );
+        message = "router-network-security: profile '${profile.name}' zones have interfaces that `interfaces` does not capture; add them or leave `interfaces` empty.";
+      }
+      {
+        assertion = all isAlertRule profile.rules;
+        message = "router-network-security: profile '${profile.name}' accepts only single-line `alert` rules (alert-only; no drop, reject or pass).";
+      }
+    ]) profileList;
 
 
     warnings = optionals (cfg.suricata.enable && cfg.snort.enable) [
@@ -471,18 +580,27 @@ in
           vars.address-groups.EXTERNAL_NET = "any";
         }
         // optionalAttrs (cfg.suricata.captureBackend == "pcap") {
-          pcap = map (iface: { interface = iface; }) effectiveInterfaces;
+          pcap = map (iface: { interface = iface; }) suricataInterfaces;
         }
         // optionalAttrs (cfg.suricata.captureBackend == "af-packet") {
-          af-packet = map (
-            iface:
+          # GOTCHA: the kernel keeps one AF_PACKET fanout group per cluster-id
+          # and binds it to one device, so interfaces sharing an id are not
+          # all captured. Give each interface its own id (the first stays 99).
+          af-packet = imap0 (
+            index: iface:
             {
               interface = iface;
-              cluster-id = "99";
+              cluster-id = toString (99 + index);
               cluster-type = "cluster_flow";
               defrag = "yes";
             }
-          ) effectiveInterfaces;
+          ) suricataInterfaces;
+        }
+        // optionalAttrs (cfg.suricata.profiles != { }) {
+          "rule-files" = [
+            "suricata.rules"
+            profileRulesPath
+          ];
         }
         # UPSTREAM: nixpkgs services.suricata defaults settings.outputs to null,
         # which makes Suricata inspect traffic but record nothing.
@@ -519,6 +637,10 @@ in
       notifempty = true;
       # The log directory is owned by Suricata's run-as account.
       su = "${suricataSettings.run-as.user} ${suricataSettings.run-as.group}";
+    };
+
+    environment.etc."suricata/router-profiles.rules" = mkIf (cfg.suricata.enable && cfg.suricata.profiles != { }) {
+      text = profileRulesText;
     };
 
     users.groups.snort = mkIf cfg.snort.enable { };
@@ -663,5 +785,5 @@ in
         };
       };
     };
-  };
+  } ]);
 }

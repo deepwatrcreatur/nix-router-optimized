@@ -64,6 +64,62 @@ sudo tail -n 3 /var/log/suricata/eve.json | jq -c '{event_type, src_ip, dest_ip}
 Put it behind a reverse proxy that restricts access (for example Caddy with a
 `remote_ip` matcher for LAN/Tailnet ranges). Do not expose it directly.
 
+#### Inspection profiles
+
+`suricata.profiles.<name>` names a `services.router-zones` zone pair that
+Suricata inspects, alert-only. It needs `services.router-zones` and
+`suricata.enable`.
+
+```nix
+services.router-network-security = {
+  enable = true;
+  suricata = {
+    enable = true;
+    profiles.iot-egress = {
+      fromZone = "iot";
+      toZone = "wan";
+      rules = [
+        ''alert tcp any any -> any any (msg:"iot beacon"; content:"BEACON"; sid:9000001; rev:1;)''
+      ];
+    };
+  };
+};
+```
+
+What a profile does:
+
+- **Capture scope.** With `interfaces` empty, Suricata watches only the
+  interfaces of the zones named by profiles (Snort and Zeek keep their own
+  selection). With `interfaces` set, every profile zone interface must be in
+  it, or evaluation fails.
+- **No flowtable bypass.** The profile interfaces go into
+  `services.router-firewall.flowtable.excludeInterfaces`. The flowtable fast
+  path starts at an ingress hook attached only to the flowtable's devices, so
+  traffic that arrives on an inspected zone stays on the normal forward path,
+  however old the flow is. Other zone pairs keep offload. conntrack may still
+  mark such a flow `[OFFLOAD]` (`flow add` sets the flag even when the ingress
+  device is not hooked), so check the flowtable's devices
+  (`nft list flowtable inet filter f`), not that flag.
+- **Local rules.** `rules` are written to `/etc/suricata/router-profiles.rules`
+  and loaded next to `suricata.rules`. Only single-line `alert` rules are
+  accepted (no `drop`, `reject` or `pass`), and evaluation fails otherwise.
+  Suricata has one detection engine, so a rule applies to the traffic of every
+  profile interface: scope it with addresses and ports, or filter alerts by
+  the `in_iface` field of the EVE record.
+- **Failover.** Each router of a pair carries the same profile. The BACKUP sees
+  no forwarded traffic and raises no alerts until it is MASTER; a flow that
+  starts on the new MASTER is inspected from its first packet.
+
+Not covered: inline blocking (NFQUEUE/IPS), which stays out of scope until the
+fail-open or fail-closed choice is made, and per-pair rule sets (they need
+Suricata multi-tenancy). Test: `vm-router-inspection-profiles` sends a
+signature into a stream that is already well past the point a flowtable would
+have offloaded it, before and after the MASTER loses power, and checks that
+Suricata alerts and that the flowtable holds no inspected interface. Eval checks:
+`router-network-security-profiles-eval`,
+`router-network-security-profiles-flowtable-script-eval` and four
+`router-network-security-profiles-*-fails-eval`.
+
 #### Capture placement
 
 Suricata in `pcap`/`af-packet` mode is passive: it reads a copy of the packets

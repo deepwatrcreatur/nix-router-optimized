@@ -414,6 +414,22 @@ in
       description = "Interfaces used by the nftables flowtable. Defaults to all router interfaces.";
     };
 
+    flowtable.excludeInterfaces = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "br-iot" ];
+      description = ''
+        Interfaces removed from the flowtable after `flowtable.interfaces` (or
+        the all-router-interfaces default) is resolved. The flowtable fast path
+        starts at an ingress hook attached only to the flowtable's devices, so
+        traffic that arrives on an excluded interface always takes the normal
+        forward path, where packet inspection sees all of it. conntrack may
+        still mark such a flow `[OFFLOAD]`, because `flow add` sets the flag.
+        `services.router-network-security.suricata.profiles` fills this in for
+        the zones it inspects.
+      '';
+    };
+
     flowtable.excludeUdpPorts = mkOption {
       type = types.listOf flowtablePortExprType;
       default = [ ];
@@ -785,8 +801,9 @@ in
       enableStrictShellChecks = true;
       script =
         let
-          flowIfaces =
-            if cfg.flowtable.interfaces != [ ] then cfg.flowtable.interfaces else allRouterInterfaces;
+          flowIfaces = filter (iface: !(elem iface cfg.flowtable.excludeInterfaces)) (
+            if cfg.flowtable.interfaces != [ ] then cfg.flowtable.interfaces else allRouterInterfaces
+          );
           flowIfaceArgs = concatStringsSep " " (map escapeShellArg flowIfaces);
         in
         ''
