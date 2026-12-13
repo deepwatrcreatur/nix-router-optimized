@@ -823,23 +823,10 @@ in
             echo "router-firewall-flowtable: skipping missing interfaces: ''${missing_ifaces[*]}" >&2
           fi
 
-          if [ "''${#existing_ifaces[@]}" -eq 0 ]; then
-            echo "router-firewall-flowtable: no flowtable interfaces are present; skipping setup" >&2
-            exit 0
-          fi
-
-          flowtable_devices="$(printf '"%s", ' "''${existing_ifaces[@]}")"
-          flowtable_devices="''${flowtable_devices%, }"
-
-          if ! ${pkgs.nftables}/bin/nft list flowtable inet filter f >/dev/null 2>&1; then
-            ${pkgs.nftables}/bin/nft "add flowtable inet filter f { hook ingress priority 0; devices = { ''${flowtable_devices} }; }"
-          fi
-
-          forward_chain="$(${pkgs.nftables}/bin/nft -a list chain inet filter forward 2>/dev/null || true)"
+          forward_chain="$(${pkgs.nftables}/bin/nft -a list chain inet filter forward)"
           stale_handles="$(
             printf '%s\n' "$forward_chain" \
-              | { ${pkgs.gnugrep}/bin/grep -E ${escapeShellArg ''(${flowtableRuleCommentPrefix}|ip protocol \{ tcp, udp \} flow add @f|ip protocol tcp flow add @f|ip protocol udp flow add @f)$''} || true; } \
-              | ${pkgs.gnused}/bin/sed -n 's/.*handle \([0-9][0-9]*\)$/\1/p'
+              | ${pkgs.gnused}/bin/sed -nE ${escapeShellArg ''s/^[[:space:]]*(.*flow add @f comment "${flowtableRuleCommentPrefix} (tcp|udp)"|ip protocol (\{ tcp, udp \}|tcp|udp) flow add @f)[[:space:]]+# handle ([0-9]+)$/\4/p''}
           )"
 
           transaction_file="$(mktemp)"
@@ -852,9 +839,24 @@ in
             done
           fi
 
-          ${concatMapStringsSep "\n" (rule: ''
-            printf '%s\n' ${escapeShellArg "insert rule inet filter forward ${rule}"} >>"$transaction_file"
-          '') (reverseList flowtableInsertRules)}
+          # WHY: replace the ingress hooks and their rule references in one
+          # transaction so an existing fast path cannot retain excluded devices.
+          if ${pkgs.nftables}/bin/nft list flowtable inet filter f >/dev/null 2>&1; then
+            printf '%s\n' 'delete flowtable inet filter f' >>"$transaction_file"
+          fi
+
+          if [ "''${#existing_ifaces[@]}" -eq 0 ]; then
+            echo "router-firewall-flowtable: no flowtable interfaces are present; removing offload" >&2
+          else
+            flowtable_devices="$(printf '"%s", ' "''${existing_ifaces[@]}")"
+            {
+              printf 'add flowtable inet filter f { hook ingress priority 0; devices = { %s }; }\n' \
+                "''${flowtable_devices%, }"
+              ${concatMapStringsSep "\n" (rule: ''
+                printf '%s\n' ${escapeShellArg "insert rule inet filter forward ${rule}"}
+              '') (reverseList flowtableInsertRules)}
+            } >>"$transaction_file"
+          fi
 
           if [ -s "$transaction_file" ]; then
             ${pkgs.nftables}/bin/nft -f "$transaction_file"

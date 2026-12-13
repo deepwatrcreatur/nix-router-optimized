@@ -534,8 +534,10 @@ in
         message = "router-network-security: services.router-network-security.suricata.evebox requires Suricata to be enabled.";
       }
       {
-        assertion = effectiveInterfaces != [ ];
-        message = "router-network-security: set interfaces explicitly or provide router-firewall/router-optimizations interface data to derive them.";
+        assertion =
+          (!cfg.suricata.enable || suricataInterfaces != [ ])
+          && (!(cfg.snort.enable || cfg.zeek.enable) || effectiveInterfaces != [ ]);
+        message = "router-network-security: set interfaces explicitly or provide capture interfaces through Suricata profile zones or router-firewall/router-optimizations interface data.";
       }
       {
         assertion = cfg.suricata.profiles == { } || cfg.suricata.enable;
@@ -669,6 +671,11 @@ in
     ];
 
     systemd.services = mkMerge [
+      (mkIf (cfg.suricata.enable && cfg.suricata.profiles != { }) {
+        # WHY: rule-files refers to a stable /etc path, so the YAML alone
+        # cannot trigger a restart when only the local signatures change.
+        suricata.restartTriggers = [ config.environment.etc."suricata/router-profiles.rules".source ];
+      })
       (mkIf eveLogOutsideLogDir {
         suricata.serviceConfig.ReadWritePaths = mkForce [
           suricataLogDir

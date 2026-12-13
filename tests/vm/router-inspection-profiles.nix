@@ -168,7 +168,10 @@ mkRouterTest {
       role = "master";
       lanAddress = "10.0.10.2/24";
       mgmtAddress = "192.168.100.2/24";
-      extraModule = profileModule;
+      extraModule = {
+        imports = [ profileModule ];
+        specialisation.no-flowtable-devices.configuration.services.router-firewall.flowtable.excludeInterfaces = [ "eth3" ];
+      };
     };
 
     router2 = mkRouter {
@@ -239,6 +242,30 @@ mkRouterTest {
             r.succeed("test -s /etc/suricata/router-profiles.rules")
             r.succeed("grep -q 'sid:9000001' /etc/suricata/router-profiles.rules")
             r.fail("nft list flowtable inet filter f 2>/dev/null | grep -E 'eth1|eth2'")
+
+    with subtest("reconcile a live flowtable when exclusions change"):
+        # Run the alternate generation's helper against the live nftables
+        # state. Switching nftables itself could replace that state first.
+        empty_unit = "/run/current-system/specialisation/no-flowtable-devices/etc/systemd/system/router-firewall-flowtable.service"
+        empty_script = router1.succeed(f"sed -n 's/^ExecStart=//p' {empty_unit}").strip()
+        router1.wait_for_unit("router-firewall-flowtable.service")
+        router1.succeed("nft list flowtable inet filter f | grep -w eth3")
+        router1.succeed(f'"{empty_script}"')
+        router1.fail("nft list flowtable inet filter f")
+        router1.fail("nft list chain inet filter forward | grep -F 'flow add @f'")
+
+        router1.succeed("""nft 'add flowtable inet filter f { hook ingress priority 0; devices = { eth1, eth3 }; }'
+        nft 'insert rule inet filter forward meta l4proto tcp flow add @f comment "router-firewall-flowtable tcp"'
+        nft 'insert rule inet filter forward ip protocol udp flow add @f'
+        nft 'add rule inet filter forward counter comment "unrelated forward rule"'""")
+        router1.succeed("systemctl restart router-firewall-flowtable.service")
+        devices = router1.succeed("nft list flowtable inet filter f")
+        assert "eth3" in devices and "eth1" not in devices, devices
+        rules = router1.succeed("nft list chain inet filter forward")
+        assert rules.count("flow add @f") == 2, rules
+        assert 'comment "router-firewall-flowtable tcp"' in rules, rules
+        assert 'comment "router-firewall-flowtable udp"' in rules, rules
+        assert 'comment "unrelated forward rule"' in rules, rules
 
     with subtest("router1 is MASTER with the WAN lease"):
         wait_role(router1, "master")

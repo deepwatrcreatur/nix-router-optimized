@@ -107,8 +107,8 @@ in
       }
       {
         assertion =
-          lib.hasInfix "no flowtable interfaces are present; skipping setup" config.systemd.services.router-firewall-flowtable.script;
-        message = "router-firewall flowtable helper should exit cleanly when no configured interfaces exist.";
+          lib.hasInfix "no flowtable interfaces are present; removing offload" config.systemd.services.router-firewall-flowtable.script;
+        message = "router-firewall flowtable helper should tear down offload when no configured interfaces exist.";
       }
       {
         assertion =
@@ -151,6 +151,17 @@ in
         message = "router-firewall flowtable helper should offload UDP by default.";
       }
     ])
+  ];
+
+  router-firewall-flowtable-unit-build = eval.mkNixosUnitsBuildCheck "router-firewall-flowtable" [ "router-firewall-flowtable.service" ] [
+    self.nixosModules.router-firewall
+    {
+      services.router-firewall = {
+        enable = true;
+        wanInterfaces = [ "eth-wan" ];
+        lanInterfaces = [ "br-lan" ];
+      };
+    }
   ];
 
   router-firewall-flowtable-explicit-exclusions-eval = eval.mkNixosEvalCheck "router-firewall-flowtable-explicit-exclusions" [

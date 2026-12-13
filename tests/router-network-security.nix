@@ -357,11 +357,16 @@ in
   # router-h99: inspection profiles on router-zones zone pairs.
   router-network-security-profiles-eval = eval.mkNixosEvalCheck "router-network-security-profiles" [
     self.nixosModules.router-firewall
-    self.nixosModules.router-networking
     self.nixosModules.router-zones
     self.nixosModules.router-network-security
     profileBase
     {
+      services.router-firewall = {
+        autoInterfacesFromOptimizations = false;
+        enableIpv4Masquerade = false;
+        wanInterfaces = lib.mkForce [ ];
+        lanInterfaces = lib.mkForce [ ];
+      };
       services.router-network-security = {
         enable = true;
         suricata = {
@@ -388,6 +393,11 @@ in
         {
           assertion = lib.hasInfix "content:\"BEACON\"" config.environment.etc."suricata/router-profiles.rules".text;
           message = "profile rules must be written to the local rules file.";
+        }
+        {
+          assertion = builtins.elem config.environment.etc."suricata/router-profiles.rules".source
+            config.systemd.services.suricata.restartTriggers;
+          message = "Suricata must restart when the generated profile rules source changes.";
         }
         {
           assertion = builtins.elem "/etc/suricata/router-profiles.rules" config.services.suricata.settings."rule-files";

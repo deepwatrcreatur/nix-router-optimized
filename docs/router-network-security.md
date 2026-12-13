@@ -89,19 +89,24 @@ services.router-network-security = {
 What a profile does:
 
 - **Capture scope.** With `interfaces` empty, Suricata watches only the
-  interfaces of the zones named by profiles (Snort and Zeek keep their own
-  selection). With `interfaces` set, every profile zone interface must be in
-  it, or evaluation fails.
+  interfaces of the zones named by profiles, even when the firewall has no
+  WAN or LAN interface list. Snort and Zeek keep their own selection. With
+  `interfaces` set, every profile zone interface must be in it, or evaluation
+  fails.
 - **No flowtable bypass.** The profile interfaces go into
   `services.router-firewall.flowtable.excludeInterfaces`. The flowtable fast
   path starts at an ingress hook attached only to the flowtable's devices, so
   traffic that arrives on an inspected zone stays on the normal forward path,
-  however old the flow is. Other zone pairs keep offload. conntrack may still
+  however old the flow is. The flowtable service replaces its ingress hooks
+  and offload rules on activation or restart. If no eligible devices remain,
+  it removes the flowtable and its rules. Other zone pairs keep offload when
+  their devices are eligible. conntrack may still
   mark such a flow `[OFFLOAD]` (`flow add` sets the flag even when the ingress
   device is not hooked), so check the flowtable's devices
   (`nft list flowtable inet filter f`), not that flag.
 - **Local rules.** `rules` are written to `/etc/suricata/router-profiles.rules`
-  and loaded next to `suricata.rules`. Only single-line `alert` rules are
+  and loaded next to `suricata.rules`. Changing the file restarts Suricata
+  when the new configuration is activated. Only single-line `alert` rules are
   accepted (no `drop`, `reject` or `pass`), and evaluation fails otherwise.
   Suricata has one detection engine, so a rule applies to the traffic of every
   profile interface: scope it with addresses and ports, or filter alerts by
