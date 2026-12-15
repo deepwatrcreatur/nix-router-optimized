@@ -456,7 +456,7 @@ in
           };
           "lab.deepwatercreature.com" = {
             nameserverIP = "10.10.10.1";
-            staticHosts.attic-cache.ipAddress = "10.10.11.39";
+            staticHosts.attic-cache.ipAddress = "10.10.11.55";
           };
         }
       '';

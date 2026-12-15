@@ -50,7 +50,7 @@
         };
         
         attic-cache = {
-          ipAddress = "10.10.11.39";
+          ipAddress = "10.10.11.55";
           ttl = 3600;
           aliases = [ "cache" "nix-cache" ];
         };
