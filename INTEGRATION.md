@@ -140,7 +140,7 @@ services.router-cloudflare-warp = {
 
 ### Check if remote builder is working
 ```bash
-nix build --builders 'ssh://root@10.10.11.39 x86_64-linux' --print-build-logs
+nix build --builders 'ssh://deepwatrcreatur@10.10.11.55 x86_64-linux' --print-build-logs
 ```
 
 ### Check dashboard services
