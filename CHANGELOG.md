@@ -10,6 +10,18 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ### Added
 
+- Inspection profiles: `services.router-network-security.suricata.profiles`
+  names a `router-zones` zone pair that Suricata inspects, alert-only. Capture
+  narrows to the profile zones, local `alert` rules load next to the main rule
+  set, and the profile interfaces are kept out of the flowtable through the
+  new `services.router-firewall.flowtable.excludeInterfaces`, so offload
+  cannot hide an old flow from inspection. Inline blocking is not supported.
+  Docs: `docs/router-network-security.md#inspection-profiles`. Checks:
+  `router-network-security-profiles-eval`,
+  `router-network-security-profiles-flowtable-script-eval`, four
+  `router-network-security-profiles-*-fails-eval`, and
+  `vm-router-inspection-profiles` (before and after a failover; bead
+  `router-h99`).
 - Abort fence for `router-ha`: `routerctl ha fence` writes
   `/var/lib/router-ha/fenced`, which sends a running keepalived to FAULT
   within a second (the peer takes over without `preemptDelay`) and keeps

@@ -271,7 +271,7 @@ From [discussion 24](discussions/24-fortigate-comparison-and-roadmap.md), a six-
 | 7 | Service HA classes (preferred-node services such as Pangolin) | `router-avh` |
 | 8 | VPN continuity across failover, measured | `router-m91` |
 | 9 | Single-active PPPoE WAN ownership | `router-xqw` |
-| 10 | Inspection profiles per zone, alert-only (deferred) | `router-h99` |
+| 10 | Inspection profiles per zone, alert-only | `router-h99` (done: `suricata.profiles`) |
 
 **Rejected, unanimously:**
 

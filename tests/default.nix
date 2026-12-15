@@ -268,6 +268,10 @@ let
     inherit self lib pkgs;
   };
 
+  vmInspectionProfilesCheck = import ./vm/router-inspection-profiles.nix {
+    inherit self lib pkgs;
+  };
+
   vmHaHandoverCheck = import ./vm/router-ha-handover.nix {
     inherit self lib pkgs;
   };
@@ -377,6 +381,7 @@ in
   vm-router-ha-pair = vmHaPairCheck;
   vm-router-ha-conntrack-sync = vmHaConntrackSyncCheck;
   vm-router-ha-pair-readiness = vmHaPairReadinessCheck;
+  vm-router-inspection-profiles = vmInspectionProfilesCheck;
   vm-router-ha-handover = vmHaHandoverCheck;
   vm-router-standby = vmStandbyCheck;
   vm-router-ha-partition-guard = vmHaPartitionGuardCheck;
