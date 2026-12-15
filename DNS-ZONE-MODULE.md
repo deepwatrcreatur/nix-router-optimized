@@ -49,7 +49,7 @@ services.router.dnsZone = {
       aliases = [ "router" "dns" ];
     };
     attic-cache = {
-      ipAddress = "10.10.11.39";
+      ipAddress = "10.10.11.55";
       aliases = [ "cache" ];
     };
   };
