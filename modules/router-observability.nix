@@ -4,6 +4,8 @@ with lib;
 
 let
   cfg = config.services.router-observability;
+  ulogdFlowFile =
+    if cfg.ulogdOutputPlugin == "json" then "/var/log/ulogd/flow.json" else "/var/log/ulogd/flow.log";
 in
 {
   options.services.router-observability = {
@@ -43,6 +45,39 @@ in
         "logemu" (default) is shipped in standard pkgs.ulogd and outputs text logs to /var/log/ulogd/flow.log.
         "json" requires an overlay providing ulogd_output_JSON.so and outputs to /var/log/ulogd/flow.json.
       '';
+    };
+
+    ulogdLogRotate = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Rotate ulogd's flow log (`/var/log/ulogd/flow.log`, or `flow.json`
+          with the JSON plugin). ulogd never rotates it itself, and on a busy
+          router it can grow by gigabytes a day until `/` fills.
+        '';
+      };
+
+      maxSize = mkOption {
+        type = types.nullOr types.str;
+        default = "500M";
+        example = "1G";
+        description = ''
+          Rotate early once the flow log exceeds this size (logrotate
+          `maxsize`, checked on every hourly logrotate run), even if a day
+          has not passed. `null` rotates daily only.
+        '';
+      };
+
+      rotate = mkOption {
+        type = types.ints.positive;
+        default = 7;
+        description = ''
+          Number of rotated flow logs to keep. With `maxSize`, a log is kept
+          per rotation rather than per day, so disk use stays below roughly
+          `(rotate + 1) * maxSize` plus one hour of growth.
+        '';
+      };
     };
 
     exportMetrics = {
@@ -105,12 +140,12 @@ in
       // (
         if cfg.ulogdOutputPlugin == "json" then {
           json1 = {
-            file = "/var/log/ulogd/flow.json";
+            file = ulogdFlowFile;
             sync = 1;
           };
         } else {
           emu1 = {
-            file = "/var/log/ulogd/flow.log";
+            file = ulogdFlowFile;
             sync = 1;
           };
         }
@@ -119,6 +154,22 @@ in
 
     # Ensure log directory exists
     systemd.services.ulogd.serviceConfig.LogsDirectory = "ulogd";
+
+    # WHY: move-and-reopen instead of copytruncate (used for Suricata's EVE
+    # log): ulogd reopens its LOGEMU/JSON output on SIGHUP (nixpkgs ExecReload),
+    # so no lines are lost in a copy window, and Vector's file source follows
+    # the rename by fingerprint. ulogd runs as root, so no `su` is needed.
+    services.logrotate.settings.router-ulogd = mkIf (cfg.enableUlogd && cfg.ulogdLogRotate.enable) {
+      files = [ ulogdFlowFile ];
+      frequency = "daily";
+      maxsize = cfg.ulogdLogRotate.maxSize;
+      rotate = cfg.ulogdLogRotate.rotate;
+      compress = true;
+      delaycompress = true;
+      missingok = true;
+      notifempty = true;
+      postrotate = "${config.systemd.package}/bin/systemctl try-reload-or-restart ulogd.service";
+    };
 
     services.prometheus = mkIf cfg.exportMetrics.enable {
       remoteWrite = [

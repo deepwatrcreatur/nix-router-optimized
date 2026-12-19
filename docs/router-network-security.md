@@ -64,6 +64,22 @@ sudo tail -n 3 /var/log/suricata/eve.json | jq -c '{event_type, src_ip, dest_ip}
 Put it behind a reverse proxy that restricts access (for example Caddy with a
 `remote_ip` matcher for LAN/Tailnet ranges). Do not expose it directly.
 
+EveBox stores events in `/var/lib/evebox/events.sqlite`. Without a retention
+cap it is limited only by age, and with `flow` events at a busy site seven
+days reached 50 GiB and filled `/`. The module passes EveBox a generated
+`--config` with `database.retention`:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `suricata.evebox.retentionDays` | `7` | days of events kept |
+| `suricata.evebox.retentionSize` | `"10GB"` | database size cap (EveBox size string such as `"500MB"`); oldest events go first. `null` disables it |
+
+EveBox 0.18 has no command-line flags for retention, so these are the way to
+set it. Changing either restarts `router-evebox` on activation (the config is
+a store path in `ExecStart`). On start EveBox logs
+`Database retention settings: days=7, size=10000000000`; with SQLite
+auto-vacuum on (`Auto-vacuum: 1`), the file shrinks as old events are deleted.
+
 #### Inspection profiles
 
 `suricata.profiles.<name>` names a `services.router-zones` zone pair that

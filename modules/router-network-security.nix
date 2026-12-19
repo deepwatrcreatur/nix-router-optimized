@@ -90,6 +90,16 @@ let
       [ "any" ];
   eveboxPackage = pkgs.callPackage ../pkgs/evebox-with-webapp.nix { };
   eveboxInputDir = dirOf cfg.suricata.evebox.inputFile;
+  # WHY: EveBox's SQLite store has no size cap unless configured; at a busy
+  # site 7 days of events reached 50 GiB and filled `/`. Retention is only
+  # settable through the YAML config, not server flags.
+  eveboxConfig = (pkgs.formats.yaml { }).generate "evebox.yaml" {
+    database.retention =
+      { days = cfg.suricata.evebox.retentionDays; }
+      // optionalAttrs (cfg.suricata.evebox.retentionSize != null) {
+        size = cfg.suricata.evebox.retentionSize;
+      };
+  };
   suricataSettings = config.services.suricata.settings;
   suricataLogDir = suricataSettings."default-log-dir";
   eveLogDir = dirOf cfg.suricata.eveLog.file;
@@ -428,6 +438,25 @@ in
           '';
         };
 
+        retentionDays = mkOption {
+          type = types.ints.positive;
+          default = 7;
+          description = "Days of events EveBox keeps in its SQLite database (`database.retention.days`).";
+        };
+
+        retentionSize = mkOption {
+          type = types.nullOr types.str;
+          default = "10GB";
+          example = "20GB";
+          description = ''
+            Maximum size of EveBox's SQLite database (`database.retention.size`,
+            for example `"10GB"` or `"500MB"`). EveBox deletes the oldest events
+            once it is exceeded, even if they are younger than `retentionDays`.
+            `null` disables size-based retention, leaving the database
+            unbounded within `retentionDays`.
+          '';
+        };
+
         extraArgs = mkOption {
           type = types.listOf types.str;
           default = [ ];
@@ -722,6 +751,8 @@ in
                 "--data-directory"
                 "/var/lib/evebox"
                 "server"
+                "--config"
+                "${eveboxConfig}"
                 "--sqlite"
                 "--no-tls"
                 "--host"
