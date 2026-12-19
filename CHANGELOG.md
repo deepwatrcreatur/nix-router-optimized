@@ -10,6 +10,19 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ### Added
 
+- Disk retention for flow and IDS logs (on by default). ulogd's flow log was
+  never rotated, and EveBox's SQLite store had no size cap; together they
+  filled a router's `/` (134 GiB `flow.log`, 50 GiB `events.sqlite`) and Kea
+  could no longer write leases. New options:
+  `services.router-observability.ulogdLogRotate.{enable,maxSize,rotate}`
+  (default: daily or 500M, 7 files kept, ulogd reloaded after rotation) and
+  `services.router-network-security.suricata.evebox.{retentionDays,retentionSize}`
+  (default 7 days and `"10GB"`, passed to EveBox as a generated `--config`).
+  Existing EveBox databases above 10 GB are trimmed on the next start; set
+  `retentionSize = null` to keep the old behaviour. Docs: `docs/MODULES.md`
+  (`router-observability`), `docs/router-network-security.md#evebox`. Checks:
+  `router-observability-ulogd-logrotate-eval` (plus `-json`, `-disabled`,
+  `-no-ulogd`) and `router-network-security-suricata-evebox-retention`.
 - Inspection profiles: `services.router-network-security.suricata.profiles`
   names a `router-zones` zone pair that Suricata inspects, alert-only. Capture
   narrows to the profile zones, local `alert` rules load next to the main rule

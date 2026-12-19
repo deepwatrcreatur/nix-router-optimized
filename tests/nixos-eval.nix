@@ -18,6 +18,17 @@ let
     boot.loader.grub.devices = [ "nodev" ];
   };
 
+  # The evaluated `config` of a check system, for checks that must build or
+  # inspect a generated file rather than only compute drvPath.
+  mkNixosConfig =
+    modules:
+    (nixpkgs.lib.nixosSystem {
+      inherit system;
+      modules = [
+        baseModule
+      ] ++ modules;
+    }).config;
+
   mkNixosEvalCheck =
     name: modules:
     let
@@ -103,5 +114,5 @@ let
     );
 in
 {
-  inherit mkNixosEvalCheck mkNixosEvalFailureCheck mkNixosAssertionFailureCheck mkNixosUnitsBuildCheck;
+  inherit mkNixosConfig mkNixosEvalCheck mkNixosEvalFailureCheck mkNixosAssertionFailureCheck mkNixosUnitsBuildCheck;
 }

@@ -197,6 +197,7 @@ Kernel tuning, hardware offloading, and queue optimization:
 ### `router-observability`
 Netfilter flow logging:
 - ulogd2 on an NFLOG group, text (`logemu`, `/var/log/ulogd/flow.log`) by default or JSON (`ulogdOutputPlugin = "json"`, `/var/log/ulogd/flow.json`; needs the flake overlay's ulogd).
+- `ulogdLogRotate` (on by default) rotates the flow log through logrotate: daily or once it passes `maxSize` (`"500M"`, checked hourly), keeping `rotate` (`7`) compressed files, then reloads ulogd so it reopens the file (no `copytruncate`). ulogd never rotates it itself; one busy router grew `flow.log` to 134 GiB, about 10 GB a day. With `maxSize`, `rotate` counts files, not days, so a busy router keeps hours of flows, not a week; ship them off with `exportLogs` if you need history.
 - Vector parses the JSON log and forwards it to the journal and, with `exportLogs`, to an upstream Vector. It runs only with JSON output (`enableVector` defaults to that), so don't list `vector` in `router-dashboard.services` on a `logemu` router.
 
 ### `router-slices`

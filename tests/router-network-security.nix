@@ -232,7 +232,12 @@ in
           message = "router-network-security should expose an EveBox service when requested.";
         }
         {
-          assertion = lib.hasInfix "/bin/evebox --data-directory /var/lib/evebox server --sqlite --no-tls --host 127.0.0.1 --port 5636 --input /var/log/suricata/eve.json --end --no-auth"
+          assertion = lib.hasInfix "/bin/evebox --data-directory /var/lib/evebox server --config /nix/store/"
+            config.systemd.services.router-evebox.serviceConfig.ExecStart;
+          message = "router-network-security should pass EveBox a generated --config (database retention).";
+        }
+        {
+          assertion = lib.hasInfix "-evebox.yaml --sqlite --no-tls --host 127.0.0.1 --port 5636 --input /var/log/suricata/eve.json --end --no-auth"
             config.systemd.services.router-evebox.serviceConfig.ExecStart;
           message = "router-network-security should launch EveBox against the local Suricata eve.json tail.";
         }
@@ -255,6 +260,59 @@ in
       ];
     })
   ];
+
+  # EveBox's SQLite store is unbounded without database.retention; on
+  # elitedesk it reached 50 GiB. Builds the generated YAML and checks it.
+  router-network-security-suricata-evebox-retention =
+    let
+      eveboxConfigOf =
+        evebox:
+        let
+          config = eval.mkNixosConfig [
+            self.nixosModules.router-firewall
+            self.nixosModules.router-networking
+            self.nixosModules.router-network-security
+            firewallBase
+            routerNetworkingBase
+            {
+              services.router-network-security = {
+                enable = true;
+                suricata = {
+                  enable = true;
+                  evebox = { enable = true; } // evebox;
+                };
+              };
+            }
+          ];
+        in
+        config.systemd.services.router-evebox.serviceConfig.ExecStart;
+      defaults = eveboxConfigOf { };
+      noSize = eveboxConfigOf {
+        retentionDays = 3;
+        retentionSize = null;
+      };
+    in
+    pkgs.runCommand "router-network-security-suricata-evebox-retention" { } ''
+      configOf() { printf '%s\n' "$1" | sed -n 's/.* --config \([^ ]*\) .*/\1/p'; }
+      defaults=$(configOf ${lib.escapeShellArg defaults})
+      noSize=$(configOf ${lib.escapeShellArg noSize})
+      test -n "$defaults" && test -n "$noSize"
+
+      cat "$defaults"
+      grep -Eq '^database:$' "$defaults"
+      grep -Eq '^ +retention:$' "$defaults"
+      grep -Eq '^ +days: 7$' "$defaults"
+      grep -Eq '^ +size: "?10GB"?$' "$defaults"
+
+      cat "$noSize"
+      grep -Eq '^ +days: 3$' "$noSize"
+      if grep -q 'size' "$noSize"; then
+        echo "retentionSize = null must omit database.retention.size" >&2
+        exit 1
+      fi
+
+      touch "$out"
+    '';
 
   /* router-network-security-suricata-evebox-package-assets = pkgs.runCommand
     "router-network-security-suricata-evebox-package-assets"
