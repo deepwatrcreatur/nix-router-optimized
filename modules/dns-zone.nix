@@ -241,7 +241,34 @@ let
     printf '%s\n' ${escapeShellArg (builtins.toJSON { inherit zone domain type value; })} >> "$ADDED_FILE"
   '';
 
-  zoneSyncScript =
+  # Ensures each zone exists, or marks it skipped (SKIPPED_ZONES) where this
+  # node must not write it. Runs before pruning, which needs the skip list.
+  zonePrepareScript =
+    concatStringsSep "\n" (
+      mapAttrsToList (
+        zoneName: _:
+        ''
+          echo "Ensuring DNS zone exists: ${zoneName}"
+          type="$(zone_type ${escapeShellArg zoneName})"
+          # WHY: a Secondary is read-only; its records come from the zone
+          # primary, whose own sync writes them. A zone under
+          # zoneReplication.ha is created by the zone-HA units, never here:
+          # creating it first would leave a Primary on the backup.
+          if [ "$type" = Secondary ]${optionalString (elem (toLower zoneName) haZoneNames) " || [ -z \"$type\" ]"}; then
+            echo "Skipping ${zoneName}: ''${type:-not created yet} here; the zone primary holds its records"
+            SKIPPED_ZONES="$SKIPPED_ZONES ${toLower zoneName} "
+          elif [ -z "$type" ]; then
+            technitium_request ${pkgs.curl}/bin/curl -fsS "http://localhost:5380/api/zones/create?token=$TOKEN" \
+              -d "zone=${zoneName}" \
+              -d "type=Primary" \
+              >/dev/null
+          fi
+        ''
+      ) allZones
+    );
+
+  # Writes each prepared, non-skipped zone's configured records.
+  zoneRecordsScript =
     concatStringsSep "\n" (
       mapAttrsToList (
         zoneName: zone:
@@ -294,26 +321,13 @@ let
           );
         in
         ''
-          echo "Ensuring DNS zone exists: ${zoneName}"
-          type="$(zone_type ${escapeShellArg zoneName})"
-          # WHY: a Secondary is read-only; its records come from the zone
-          # primary, whose own sync writes them. A zone under
-          # zoneReplication.ha is created by the zone-HA units, never here:
-          # creating it first would leave a Primary on the backup.
-          if [ "$type" = Secondary ]${optionalString (elem (toLower zoneName) haZoneNames) " || [ -z \"$type\" ]"}; then
-            echo "Skipping ${zoneName}: ''${type:-not created yet} here; the zone primary holds its records"
-            SKIPPED_ZONES="$SKIPPED_ZONES ${toLower zoneName} "
-          else
-            if [ -z "$type" ]; then
-              technitium_request ${pkgs.curl}/bin/curl -fsS "http://localhost:5380/api/zones/create?token=$TOKEN" \
-                -d "zone=${zoneName}" \
-                -d "type=Primary" \
-                >/dev/null
-            fi
-
-            ${hostCommands}
-            ${aliasCommands}
-          fi
+          case "$SKIPPED_ZONES" in
+            *" ${toLower zoneName} "*) ;;
+            *)
+              ${hostCommands}
+              ${aliasCommands}
+              ;;
+          esac
         ''
       ) allZones
     );
@@ -607,8 +621,11 @@ in
         }
         trap on_exit EXIT
 
-        ${zoneSyncScript}
+        ${zonePrepareScript}
 
+        # INVARIANT: prune before adding. A name that changes type (A to an
+        # alias's CNAME, or back) must lose its old record first: Technitium
+        # refuses a CNAME beside any other record, even with overwrite=true.
         # INVARIANT: prune only state-file entries (zone, domain, type, value) that left
         # the config. Adds use overwrite=true, so a configured name takes over any
         # record there, and matching is by value, not identity: those get pruned too.
@@ -666,6 +683,8 @@ in
             fi
           done
         fi
+
+        ${zoneRecordsScript}
 
         # New state: everything configured now, plus stale records that could
         # not be removed yet.

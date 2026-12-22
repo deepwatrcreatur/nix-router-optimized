@@ -301,6 +301,10 @@ longer configured:
   treats it as its own and removes it when the host leaves the config. To keep
   a hand-made record, give it a value the config never managed.
 - Failed lookups or deletions stay in the file and are retried on the next run.
+- Pruning runs before the adds. A name can therefore change type between
+  rebuilds: when a host retires and its name becomes another host's alias, the
+  old `A` record goes before the `CNAME` is added. Technitium refuses a `CNAME`
+  beside any other record at the same name, even with `overwrite=true`.
 
 Two consequences for operators:
 

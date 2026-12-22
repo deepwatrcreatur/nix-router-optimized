@@ -88,6 +88,13 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ### Fixed
 
+- `technitium-sync-static-hosts` prunes stale records before adding the
+  configured ones. A name that changed type between rebuilds (a retired
+  host's `A` record turned into another host's alias, or back) failed the
+  sync, because Technitium refuses a `CNAME` beside any other record; on a
+  deploy-rs router that rolled the whole deploy back. New VM check:
+  `vm-router-technitium-static-hosts`.
+
 - `services.router-technitium.rfc2136`: the default update security policy
   now allows type `ANY` (`<key>|*.<zone>|ANY`). Kea D2 deletes names with
   type-ANY updates, and Technitium refused them under the old default
