@@ -322,7 +322,28 @@ let
   vmTechnitiumDdnsCheck = import ./vm/router-technitium-ddns.nix {
     inherit self lib pkgs;
   };
-in
+
+  # GOTCHA: these checks read build outputs during evaluation
+  # (import-from-derivation: builtins.readFile of a rendered script or file).
+  # CI evaluates every system on x86_64, which cannot build aarch64-linux
+  # derivations mid-evaluation ("platform mismatch"), so they run on
+  # x86_64-linux only. What they check is not architecture-specific.
+  # WHY: docs/module-authoring.md#evaluation-tests
+  evalTimeBuildChecks = [
+    "router-clat-rendered-tayga-conf-eval"
+    "router-dashboard-inventory-kea-eval"
+    "router-dashboard-inventory-router-dhcp-eval"
+    "router-ha-ownership-eval"
+    "router-ha-wan-health-eval"
+    "router-ndppd-ha-single-active-owner-eval"
+    "router-technitium-rfc2136-policy-eval"
+    "router-technitium-zone-replication-ha-eval"
+    "router-technitium-zone-replication-ha-static-hosts-eval"
+    "router-technitium-zone-replication-secondary-eval"
+    "router-technitium-zone-replication-shared-tsig-eval"
+  ];
+
+  allChecks =
 {
   vm-smoke = vmSmokeCheck;
   vm-router-kea-ha = vmKeaHaCheck;
@@ -587,3 +608,9 @@ in
     ]
   )
 ) self.nixosModules
+;
+in
+# INVARIANT: a name in evalTimeBuildChecks that no longer exists fails
+# evaluation, so the list cannot silently go stale.
+assert lib.all (name: allChecks ? ${name}) evalTimeBuildChecks;
+if system == "x86_64-linux" then allChecks else builtins.removeAttrs allChecks evalTimeBuildChecks

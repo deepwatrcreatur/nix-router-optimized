@@ -339,6 +339,14 @@ Bugs that reached a live router, and the rule each one implies for new modules:
 
 Eval checks live under `tests/` and are exported by `tests/default.nix`.
 
+They are exported for `x86_64-linux` and `aarch64-linux`, and CI evaluates
+both on an x86_64 machine. A check that reads a build output while evaluating
+(import-from-derivation: `builtins.readFile` of a rendered script, unit file
+or JSON) cannot evaluate there for aarch64, which fails with "platform
+mismatch". Prefer reading the option value the file is rendered from. When the
+rendered file itself is what you test, add the check's name to
+`evalTimeBuildChecks` in `tests/default.nix`, which keeps it x86_64-only.
+
 Use `tests/vpn-smoke.nix` for router VPN and overlay behavior. Use
 `tests/doc-examples.nix` for examples copied into docs. For a new topic, add a
 focused test file and import it from `tests/default.nix`.
