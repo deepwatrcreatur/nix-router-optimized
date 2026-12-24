@@ -6,6 +6,7 @@
 }:
 let
   cfg = config.services.router-opentunnel;
+  dnsLabel = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
   client = lib.getExe cfg.package;
   routes = lib.filterAttrs (_: route: route.enable) cfg.routes;
   profile = (pkgs.formats.toml { }).generate "opentunnel.toml" {
@@ -23,7 +24,7 @@ in
       description = "OpenTunnel client with foreground serve support.";
     };
     hostname = lib.mkOption {
-      type = lib.types.nullOr (lib.types.strMatching "[a-z0-9-]+\\.opentunnel\\.xyz");
+      type = lib.types.nullOr (lib.types.strMatching "${dnsLabel}\\.opentunnel\\.xyz");
       default = null;
       description = "Assigned profile hostname for dashboard links only. Leave null to omit links.";
     };
@@ -51,9 +52,7 @@ in
         message = "router-opentunnel requires an explicitly enabled route.";
       }
       {
-        assertion = lib.all (name: builtins.match "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?" name != null) (
-          builtins.attrNames routes
-        );
+        assertion = lib.all (name: builtins.match dnsLabel name != null) (builtins.attrNames routes);
         message = "OpenTunnel routes must be lowercase DNS labels.";
       }
     ];

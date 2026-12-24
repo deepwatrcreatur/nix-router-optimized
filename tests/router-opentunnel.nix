@@ -10,6 +10,17 @@ let
     self.nixosModules.router-cloudflare-tunnel
   ];
   off = eval.mkNixosConfig base;
+  acceptsLabel =
+    label:
+    (builtins.tryEval
+      (eval.mkNixosConfig (
+        base
+        ++ [
+          { services.router-opentunnel.hostname = "${label}.opentunnel.xyz"; }
+        ]
+      )).services.router-opentunnel.hostname
+    ).success;
+  maxLabel = builtins.concatStringsSep "" (builtins.genList (_: "a") 63);
   rejected =
     name: routes:
     eval.mkNixosEvalFailureCheck "opentunnel-${name}" (
@@ -73,6 +84,10 @@ let
   entries = cfg.services.router-tunnels.tunnels;
 in
 assert !(off.systemd.services ? router-opentunnel);
+assert acceptsLabel maxLabel;
+assert !(acceptsLabel "${maxLabel}a");
+assert !(acceptsLabel "-route");
+assert !(acceptsLabel "route-");
 assert cfg.networking.firewall.allowedTCPPorts == off.networking.firewall.allowedTCPPorts;
 assert unit.serviceConfig.DynamicUser;
 assert backup.systemd.services.router-opentunnel.wantedBy == [ ];
