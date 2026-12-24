@@ -8,6 +8,8 @@
 
 `nix-router-optimized` is a modular NixOS framework for high-throughput edge routing, stateful packet filtering, and deterministic multi-node failover on commodity x86_64 and aarch64 hardware.
 
+See [OpenTunnel](docs/router-opentunnel.md) for optional public HTTPS routes and VRRP ownership.
+
 You describe the router once, as a typed topology: interfaces, subnets, roles and the HA pair. The modules derive nftables, DHCP (systemd-networkd or Kea), DNS, CAKE and keepalived from it. A conflicting address or a half-configured failover pair fails `nix build` instead of failing on the wire.
 
 ## Quickstart

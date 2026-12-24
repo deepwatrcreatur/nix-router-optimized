@@ -51,6 +51,7 @@
           pkgs = nixpkgsFor.${system};
         in
         rec {
+          opentunnel = pkgs.callPackage ./pkgs/opentunnel.nix { };
           routerctl = pkgs.callPackage ./pkgs/router-diag { };
           router-apply = pkgs.callPackage ./pkgs/router-apply { };
           router-hw-sensors = pkgs.callPackage ./pkgs/router-hw-sensors { };
@@ -99,6 +100,7 @@
             self.nixosModules.router-observability
             self.nixosModules.router-vpn
             self.nixosModules.router-tunnels
+            self.nixosModules.router-opentunnel
             self.nixosModules.router-cloudflare-tunnel
             self.nixosModules.router-cloudflare-warp
             self.nixosModules.router-remote-admin
@@ -156,7 +158,9 @@
         monitoring = import ./modules/monitoring.nix;
         router-observability = import ./modules/router-observability.nix;
         router-vpn = import ./modules/router-vpn.nix;
-        router-tunnels = import ./modules/router-tunnels.nix;
+        # WHY: providers import the same path, so Nix deduplicates the registry.
+        router-tunnels = { imports = [ ./modules/router-tunnels.nix ]; };
+        router-opentunnel = import ./modules/router-opentunnel.nix;
         router-cloudflare-tunnel = import ./modules/router-cloudflare-tunnel.nix;
         router-cloudflare-warp = import ./modules/router-cloudflare-warp.nix;
         router-remote-admin = import ./modules/router-remote-admin.nix;

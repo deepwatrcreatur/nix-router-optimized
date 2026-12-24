@@ -13,8 +13,8 @@ let
       };
 
       provider = mkOption {
-        type = types.enum [ "zrok" "ngrok" "cloudflare" "other" ];
-        description = "Tunnel provider backing this entry (zrok, ngrok, Cloudflare, etc.).";
+        type = types.enum [ "zrok" "ngrok" "opentunnel" "cloudflare" "other" ];
+        description = "Tunnel provider backing this entry (zrok, ngrok, OpenTunnel, Cloudflare, etc.).";
       };
 
       systemdUnit = mkOption {

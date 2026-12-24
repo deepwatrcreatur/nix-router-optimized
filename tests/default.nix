@@ -345,6 +345,7 @@ let
 
   allChecks =
 {
+  router-opentunnel-eval = import ./router-opentunnel.nix { inherit self eval pkgs; };
   vm-smoke = vmSmokeCheck;
   vm-router-kea-ha = vmKeaHaCheck;
   vm-router-kea-ha-hot-standby = vmKeaHaHotStandbyCheck;
@@ -412,6 +413,7 @@ let
   vm-router-ha-partition-guard = vmHaPartitionGuardCheck;
   vm-router-ha-observability = vmHaObservabilityCheck;
   vm-router-ha-service-classes = vmHaServiceClassesCheck;
+  vm-router-opentunnel = import ./vm/router-opentunnel.nix { inherit self lib pkgs; };
   vm-router-ha-vpn-failover = vmHaVpnFailoverCheck;
   vm-router-apply = vmRouterApplyCheck;
   vm-router-hw-sensors = vmHwSensorsCheck;
