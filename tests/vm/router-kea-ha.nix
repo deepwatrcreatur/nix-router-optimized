@@ -256,7 +256,12 @@ mkRouterTest {
         router2.succeed("routerctl ha && routerctl leases && routerctl dns && routerctl routes")
 
     with subtest(f"primary returns: syncs leases and both go back to {steady}"):
+        # A full disk once left kea-lfc's pid file empty, and Kea refused to
+        # start; router-kea-ensure-state must remove it.
+        router1.succeed(": > /var/lib/kea/dhcp4.leases.pid")
         router1.succeed("systemctl start kea-dhcp4-server")
+        router1.succeed("test ! -e /var/lib/kea/dhcp4.leases.pid || test -s /var/lib/kea/dhcp4.leases.pid")
+        router1.succeed("journalctl -u kea-dhcp4-server | grep -q 'removed stale .*dhcp4.leases.pid'")
         for r in routers:
             wait_state(r, steady, timeout=180)
         # Check router1's database before any new DHCP traffic, so only the
