@@ -248,6 +248,31 @@ let
       chmod 0640 "$lease_file" 2>/dev/null || true
     done
 
+    # GOTCHA: Kea will not start when a pid file it checks is unparsable
+    # ("Unable to read PID from file"). kea-lfc leaves an empty one when it
+    # cannot write it (LFC_FAIL_PID_CREATE on a full disk). Keep a pid file
+    # only while its PID is a running kea-* process.
+    for pid_file in /var/lib/private/kea/dhcp4.leases.pid /var/lib/kea/dhcp4.leases.pid /run/kea/*.kea-dhcp4.pid; do
+      if [ ! -f "$pid_file" ]; then
+        continue
+      fi
+      pid="$(tr -d '[:space:]' < "$pid_file" 2>/dev/null || true)"
+      case "$pid" in
+        "" | *[!0-9]*)
+          reason="unreadable PID ($(stat -c %s "$pid_file") bytes)"
+          ;;
+        *)
+          comm="$(cat "/proc/$pid/comm" 2>/dev/null || true)"
+          case "$comm" in
+            kea-*) continue ;;
+          esac
+          reason="PID $pid is not a running Kea process"
+          ;;
+      esac
+      rm -f "$pid_file"
+      echo "router-kea-ensure-state: removed stale $pid_file: $reason" >&2
+    done
+
     ${pkgs.findutils}/bin/find /var/lib/private/kea /var/lib/kea -name "dhcp4.leases.incompatible.*" -mtime +1 -delete 2>/dev/null || true
   '';
 
@@ -410,7 +435,7 @@ in
       ensureLeaseState = mkOption {
         type = types.bool;
         default = true;
-        description = "Validate Kea lease CSV header format and purge declined leases on service startup.";
+        description = "Validate Kea lease CSV header format, purge declined leases, and remove stale or unreadable Kea pid files on service startup.";
       };
 
       reservations = mkOption {

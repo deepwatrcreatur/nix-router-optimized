@@ -45,6 +45,7 @@ ISC Kea DHCPv4 (and DHCPv6) server for advanced environments:
 - Optional RFC 2136/TSIG DDNS integration with local DNS servers (Technitium or BIND). TSIG secrets are loaded at runtime without leaking into the Nix store.
 - DHCP option 42 integration with `router-ntp`.
 - High Availability hooks and lease synchronization support.
+- On start, repairs lease state: resets lease files with an incompatible header, purges declined leases, and removes stale or unreadable pid files (kea-lfc leaves an empty one when the disk is full).
 
 ### `router-pppoe`
 Composable PPPoE uplink wrapper:
