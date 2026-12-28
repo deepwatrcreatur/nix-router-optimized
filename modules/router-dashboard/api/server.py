@@ -197,17 +197,23 @@ class ClientsSeenTracker:
         with self.lock:
             return {mac: dict(entry) for mac, entry in self.seen.items()}
 
-    def record(self, clients, now=None):
+    def record(self, clients, now=None, on_new_client=None):
         now = int(now if now is not None else time.time())
         with self.lock:
             before = set(self.seen)
             self.seen = update_seen_store(self.seen, clients, now)
-            new_device = bool(set(self.seen) - before)
+            new_macs = set(self.seen) - before
             # WHY: lastSeen moves every sample; writing each minute would wear
             # flash storage for little gain, so persist on new devices or every 5 min.
-            if self.path and (new_device or now - self.last_write >= 300):
+            if self.path and (new_macs or now - self.last_write >= 300):
                 self.write()
                 self.last_write = now
+        # WHY: an empty store is a first run (or no state file); every device
+        # would look new, so the first sample is a baseline, not events.
+        if on_new_client and before and new_macs:
+            for client in clients:
+                if client.get('mac') in new_macs and client.get('role') == 'client':
+                    on_new_client(client)
 
     def write(self):
         try:
@@ -220,6 +226,228 @@ class ClientsSeenTracker:
 
 
 CLIENTS_SEEN = ClientsSeenTracker(CLIENTS_STATE_FILE)
+
+
+# Activity feed (/api/events): typed events from a narrow allowlist of journal sources.
+EVENT_SYSLOG_TAG = 'router-dashboard-event'
+HA_EVENT_SYSLOG_TAG = 'router-ha-event'
+# systemd catalog IDs, as PID 1 logs them ("Failed with result", "Scheduled restart job").
+MESSAGE_ID_UNIT_FAILED = 'd9b373ed55a64feb8242e02dbe79a49c'
+MESSAGE_ID_UNIT_RESTART = '5eb03494b6584870a536b337290809b3'
+HA_EVENTS_ENABLED = os.environ.get('DASHBOARD_HA_EVENTS', '0') == '1'
+JOURNAL_SOCKET = '/run/systemd/journal/socket'
+NETWORKD_CARRIER_RE = re.compile(r'^(?P<iface>[^:\s]+): (?P<change>Lost|Gained) carrier$')
+KEEPALIVED_STATE_RE = re.compile(r'^\((?P<instance>[^)]+)\) Entering (?P<state>MASTER|BACKUP|FAULT) STATE')
+FAIL2BAN_RE = re.compile(r'\[(?P<jail>[^\]]+)\]\s+(?P<action>Ban|Unban)\s+(?P<address>\S+)')
+NIXOS_SWITCH_RE = re.compile(r'^switching to system configuration (?P<path>/nix/store/\S+)$')
+VRRP_ROLE_SEVERITY = {'master': 'I', 'backup': 'W', 'fault': 'E'}
+
+
+def journal_event_queries(ha_enabled):
+    """journalctl match arguments, one query per source group.
+
+    SECURITY: the feed reads only these matches; nothing from the request
+    reaches journalctl. networkd is queried apart, with --grep, because its
+    DHCP chatter would otherwise crowd the quiet sources out of the scan.
+    """
+    units = [f'MESSAGE_ID={MESSAGE_ID_UNIT_FAILED}', f'MESSAGE_ID={MESSAGE_ID_UNIT_RESTART}', '_PID=1']
+    quiet = [
+        '_SYSTEMD_UNIT=fail2ban.service',
+        '+', 'SYSLOG_IDENTIFIER=nixos',
+        '+', f'SYSLOG_IDENTIFIER={EVENT_SYSLOG_TAG}',
+    ]
+    if ha_enabled:
+        quiet += ['+', f'SYSLOG_IDENTIFIER={HA_EVENT_SYSLOG_TAG}']
+    else:
+        # WHY: router-ha already reports each VRRP transition with its reason;
+        # keepalived's own line would show it twice.
+        quiet += ['+', 'SYSLOG_IDENTIFIER=Keepalived_vrrp']
+    return [
+        {'grep': None, 'matches': quiet},
+        # WHY: a unit in a restart loop logs hundreds of lines; its own query
+        # keeps it from using up the scan of the quiet sources.
+        {'grep': None, 'matches': units},
+        {'grep': '^[^:]+: (Lost|Gained) carrier$', 'matches': ['SYSLOG_IDENTIFIER=systemd-networkd']},
+    ]
+
+
+def _journal_timestamp(entry):
+    try:
+        return int(entry.get('__REALTIME_TIMESTAMP')) / 1_000_000
+    except (TypeError, ValueError):
+        return None
+
+
+def _journal_message(entry):
+    message = entry.get('MESSAGE')
+    if isinstance(message, list):
+        # journalctl -o json gives non-UTF-8 messages as byte arrays.
+        try:
+            message = bytes(message).decode('utf-8', 'replace')
+        except (TypeError, ValueError):
+            return ''
+    return message if isinstance(message, str) else ''
+
+
+def parse_journal_event(entry, ha_enabled=False):
+    """One journal entry (journalctl -o json) to a typed event, or None."""
+    ts = _journal_timestamp(entry)
+    if ts is None:
+        return None
+    message = _journal_message(entry).strip()
+    ident = entry.get('SYSLOG_IDENTIFIER')
+    message_id = entry.get('MESSAGE_ID')
+    event = None
+
+    if message_id in (MESSAGE_ID_UNIT_FAILED, MESSAGE_ID_UNIT_RESTART) and str(entry.get('_PID')) == '1':
+        unit = entry.get('UNIT')
+        if not isinstance(unit, str) or not unit:
+            return None
+        if message_id == MESSAGE_ID_UNIT_FAILED:
+            result = entry.get('UNIT_RESULT') or 'failed'
+            event = {'kind': 'unit-failed', 'severity': 'E', 'title': f'{unit} failed', 'detail': f'result: {result}', 'unit': unit}
+        else:
+            restarts = entry.get('N_RESTARTS')
+            detail = f'restart {restarts}' if restarts else 'restart scheduled'
+            event = {'kind': 'unit-restart', 'severity': 'W', 'title': f'{unit} restarting', 'detail': detail, 'unit': unit}
+    elif ident == 'systemd-networkd':
+        match = NETWORKD_CARRIER_RE.match(message)
+        if match:
+            iface = match.group('iface')
+            up = match.group('change') == 'Gained'
+            event = {
+                'kind': 'link-up' if up else 'link-down',
+                'severity': 'I' if up else 'W',
+                'title': f'{iface} link {"up" if up else "down"}',
+                'detail': message,
+                'interface': iface,
+            }
+    elif ident == HA_EVENT_SYSLOG_TAG and ha_enabled:
+        try:
+            record = json.loads(message)
+        except ValueError:
+            return None
+        if not isinstance(record, dict):
+            return None
+        name = record.get('event')
+        reason = record.get('reason')
+        iface = record.get('interface')
+        family = record.get('family')
+        if name == 'vrrp_transition':
+            role = str(record.get('role') or 'unknown').lower()
+            event = {'kind': 'vrrp', 'severity': VRRP_ROLE_SEVERITY.get(role, 'W'), 'title': f'VRRP: now {role}', 'detail': reason or ''}
+        elif name == 'wan_yield':
+            event = {'kind': 'wan-yield', 'severity': 'E', 'title': f'WAN {iface or ""} failed: yielding to the peer'.replace('  ', ' '), 'detail': reason or ''}
+        elif name in ('wan_lease', 'wan_pd', 'forwarding_recovered'):
+            titles = {'wan_lease': 'WAN lease', 'wan_pd': 'WAN prefix delegated', 'forwarding_recovered': 'Forwarding recovered'}
+            details = record.get('details') if isinstance(record.get('details'), dict) else {}
+            values = details.get('prefixes') or details.get('addresses') or []
+            detail = ', '.join(str(v) for v in values) if isinstance(values, list) else ''
+            if name == 'forwarding_recovered' and details.get('elapsed_sec') is not None:
+                detail = f'after {details["elapsed_sec"]} s' + (f' ({detail})' if detail else '')
+            event = {'kind': 'ha', 'severity': 'I', 'title': ' '.join(filter(None, [titles[name], family, iface and f'on {iface}'])), 'detail': detail}
+        else:
+            return None
+    elif ident == 'Keepalived_vrrp' and not ha_enabled:
+        match = KEEPALIVED_STATE_RE.match(message)
+        if match:
+            role = match.group('state').lower()
+            event = {'kind': 'vrrp', 'severity': VRRP_ROLE_SEVERITY[role], 'title': f'VRRP {match.group("instance")}: now {role}', 'detail': message}
+    elif entry.get('_SYSTEMD_UNIT') == 'fail2ban.service':
+        match = FAIL2BAN_RE.search(message)
+        if match:
+            banned = match.group('action') == 'Ban'
+            event = {
+                'kind': 'fail2ban-ban' if banned else 'fail2ban-unban',
+                'severity': 'W' if banned else 'I',
+                'title': f'{"Banned" if banned else "Unbanned"} {match.group("address")}',
+                'detail': f'jail {match.group("jail")}',
+            }
+    elif ident == 'nixos':
+        match = NIXOS_SWITCH_RE.match(message)
+        if match:
+            name = match.group('path').rsplit('/', 1)[-1].split('-', 1)[-1]
+            event = {'kind': 'deploy', 'severity': 'I', 'title': 'System configuration switched', 'detail': name}
+    elif ident == EVENT_SYSLOG_TAG:
+        try:
+            record = json.loads(message)
+        except ValueError:
+            return None
+        if isinstance(record, dict) and record.get('event') == 'new_client':
+            label = record.get('name') or record.get('mac') or 'unknown'
+            addresses = record.get('ipv4') if isinstance(record.get('ipv4'), list) else []
+            event = {
+                'kind': 'new-client',
+                'severity': 'I',
+                'title': f'New client {label}',
+                'detail': ' '.join([str(record.get('mac') or '')] + [str(a) for a in addresses]).strip(),
+            }
+    if event is None:
+        return None
+    event['ts'] = round(ts, 3)
+    event['source'] = ident or entry.get('_SYSTEMD_UNIT') or 'systemd'
+    cursor = entry.get('__CURSOR')
+    if isinstance(cursor, str):
+        event['id'] = cursor
+    return event
+
+
+def build_events(entries, ha_enabled=False, limit=200):
+    """Typed events from journal entries, newest first, without duplicates.
+
+    Restarts of one unit collapse into its newest restart, with a count and
+    the time of the first, so a restart loop is one line, not hundreds.
+    """
+    events = []
+    seen = set()
+    for entry in entries:
+        event = parse_journal_event(entry, ha_enabled)
+        if event is None:
+            continue
+        key = event.get('id') or (event['ts'], event['kind'], event['title'])
+        if key in seen:
+            continue
+        seen.add(key)
+        events.append(event)
+    events.sort(key=lambda item: item['ts'], reverse=True)
+    collapsed = []
+    restarts = {}
+    for event in events:
+        if event['kind'] == 'unit-restart':
+            newest = restarts.get(event['unit'])
+            if newest is not None:
+                newest['count'] += 1
+                newest['firstTs'] = event['ts']
+                continue
+            event['count'] = 1
+            event['firstTs'] = event['ts']
+            restarts[event['unit']] = event
+        collapsed.append(event)
+    for event in restarts.values():
+        if event['count'] > 1:
+            event['detail'] = f'{event["count"]} restarts; latest: {event["detail"]}'
+    return collapsed[:limit]
+
+
+def report_new_client(client):
+    emit_journal_event({
+        'event': 'new_client',
+        'mac': client.get('mac'),
+        'ipv4': client.get('ipv4') or [],
+        'name': client.get('name'),
+        'network': client.get('network'),
+    })
+
+
+def emit_journal_event(record, socket_path=JOURNAL_SOCKET):
+    """Write one structured event line to journald under EVENT_SYSLOG_TAG."""
+    line = json.dumps(record, separators=(',', ':'), sort_keys=True)
+    payload = f'SYSLOG_IDENTIFIER={EVENT_SYSLOG_TAG}\nPRIORITY=6\nMESSAGE={line}\n'.encode('utf-8')
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.sendto(payload, socket_path)
+    except OSError as exc:
+        logger.warning('Failed to write a journal event: %s', exc)
 
 
 def summarize_health(gateway_targets, services, failed_units, prometheus=None):
@@ -419,6 +647,8 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             self.handle_health_summary()
         elif path == '/api/clients':
             self.handle_clients()
+        elif path == '/api/events':
+            self.handle_events(query)
         elif path == '/api/inventory':
             self.handle_inventory()
         elif path == '/api/fail2ban/status':
@@ -2195,6 +2425,57 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             }
         except (OSError, ValueError, urllib.error.URLError) as exc:
             return {'available': False, 'message': f'Prometheus unavailable: {exc}'}
+
+    def read_journal_events(self, since, scan=1000):
+        """Journal entries from the allowlisted sources since an epoch, newest first."""
+        entries = []
+        for spec in journal_event_queries(HA_EVENTS_ENABLED):
+            cmd = ['journalctl', '-o', 'json', '--no-pager', '-r', '-n', str(scan), '--since', f'@{int(since)}']
+            if spec['grep']:
+                cmd += ['--grep', spec['grep']]
+            cmd += spec['matches']
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            # journalctl exits 1 when --grep matches nothing.
+            if result.returncode not in (0, 1):
+                raise RuntimeError(result.stderr.strip() or 'journalctl failed')
+            for line in result.stdout.splitlines():
+                try:
+                    entries.append(json.loads(line))
+                except ValueError:
+                    continue
+        return entries
+
+    def handle_events(self, query):
+        """The activity feed: typed events from the journal, newest first."""
+        # SECURITY: a fixed parameter set; the browser cannot choose journal matches.
+        unknown = sorted(set(query) - {'limit', 'hours'})
+        if unknown:
+            self.send_error_json(400, f'Unsupported parameter: {unknown[0]}')
+            return
+        try:
+            limit = int((query.get('limit') or ['200'])[0])
+            hours = int((query.get('hours') or ['24'])[0])
+        except ValueError:
+            self.send_error_json(400, 'limit and hours must be integers')
+            return
+        if not (1 <= limit <= 500 and 1 <= hours <= 168):
+            self.send_error_json(400, 'limit must be 1-500 and hours 1-168')
+            return
+        now = time.time()
+        try:
+            entries = self.read_journal_events(now - hours * 3600)
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            self.send_json({'available': False, 'message': f'Journal unavailable: {exc}', 'events': []})
+            return
+        events = build_events(entries, HA_EVENTS_ENABLED, limit)
+        counts = {severity: sum(1 for e in events if e['severity'] == severity) for severity in ('E', 'W', 'I')}
+        self.send_json({
+            'available': True,
+            'hours': hours,
+            'generatedAt': round(now, 3),
+            'counts': counts,
+            'events': events,
+        })
 
     def handle_clients(self):
         """Every device the router knows of: leases, neighbours and declared hosts, by MAC."""
@@ -4215,7 +4496,7 @@ def sample_clients_forever():
     sampler = RouterAPIHandler.__new__(RouterAPIHandler)
     while True:
         try:
-            CLIENTS_SEEN.record(sampler.collect_clients())
+            CLIENTS_SEEN.record(sampler.collect_clients(), on_new_client=report_new_client)
         except Exception as exc:
             logger.warning('Client sampling failed: %s', exc)
         time.sleep(CLIENTS_SAMPLE_INTERVAL)

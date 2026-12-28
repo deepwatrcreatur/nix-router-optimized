@@ -1075,6 +1075,9 @@ in {
           DASHBOARD_OUI_FILE = "${pkgs.hwdata}/share/hwdata/oui.txt";
           DASHBOARD_CLIENTS_STATE_FILE = clientsSeenStateFile;
           DASHBOARD_CLIENTS_HIDDEN_MACS = builtins.toJSON cfg.clients.hiddenMacAddresses;
+          # WHY: with router-ha, VRRP transitions come from its structured
+          # events (with the reason); keepalived's own lines are the fallback.
+          DASHBOARD_HA_EVENTS = if config.services.router-ha.enable or false then "1" else "0";
           DASHBOARD_CLOUDFLARE_TOKEN_FILE = if cfg.cloudflareTokenFile != null then cfg.cloudflareTokenFile else "";
           TECHNITIUM_URL = "http://localhost:5380";
           TECHNITIUM_RUNTIME_API_KEY_FILE =
