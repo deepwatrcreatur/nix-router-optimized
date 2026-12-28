@@ -12,7 +12,7 @@ class Dashboard {
     this.layoutStorageKey = 'router-dashboard-layout-v2';
     this.legacyLayoutStorageKey = 'router-dashboard-layout-v1';
     this.activePageStorageKey = 'router-dashboard-active-page';
-    this.pageOrder = [ 'overview', 'network', 'services', 'security', 'vpn', 'inventory', 'remote-admin', 'tunnels' ];
+    this.pageOrder = [ 'overview', 'clients', 'network', 'services', 'security', 'vpn', 'inventory', 'remote-admin', 'tunnels' ];
     this.activePage = this.getInitialPage();
   }
 
@@ -31,6 +31,7 @@ class Dashboard {
     this.setupLayouts();
     this.bindLayoutControls();
     this.bindSearchControls();
+    this.initHealthStrip();
 
     // Start header update interval
     setInterval(() => this.updateHeader(), 30000);
@@ -212,6 +213,13 @@ class Dashboard {
       this.renderWidget('security', wol);
     }
 
+    const clients = new ClientsWidget({
+      id: 'clients-table',
+      grid: { w: 12, h: 8 },
+      refreshInterval: 30000
+    });
+    this.renderWidget('clients', clients);
+
     const vpn = new VpnWidget({
       id: 'vpn-status',
       grid: { w: 12, h: 5 },
@@ -239,6 +247,28 @@ class Dashboard {
       refreshInterval: 15000
     });
     this.renderWidget('tunnels', tunnels);
+  }
+
+  initHealthStrip() {
+    const prometheusLink = (this.config.links || []).find(link => /prometheus/i.test(`${link.label} ${link.url}`) && link.url);
+    this.healthStrip = new HealthStrip({
+      selector: '#health-strip',
+      refreshInterval: 30000,
+      alertsUrl: prometheusLink ? prometheusLink.url.replace(/\/?$/, '/alerts') : null,
+      navigate: (pageId, widgetId) => this.focusWidget(pageId, widgetId)
+    });
+    this.healthStrip.start();
+  }
+
+  focusWidget(pageId, widgetId) {
+    this.setActivePage(pageId);
+    if (!widgetId) return;
+    const element = document.querySelector(`[data-widget-id="${widgetId}"]`);
+    if (!element) return;
+    element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const panel = element.querySelector('.widget') || element;
+    panel.classList.add('is-search-match');
+    setTimeout(() => panel.classList.remove('is-search-match'), 2000);
   }
 
   initTabs() {
@@ -502,6 +532,7 @@ class Dashboard {
    */
   destroy() {
     this.widgets.forEach(entry => entry.widget.onDestroy());
+    this.healthStrip?.stop();
     this.widgets = [];
     this.grids.forEach(grid => grid.destroy(false));
     this.grids.clear();
