@@ -22,6 +22,7 @@
       </div>
       <nav class="dashboard-tabs" aria-label="Dashboard pages">
         <button class="dashboard-tab is-active" type="button" data-dashboard-tab="overview">Overview</button>
+        <button class="dashboard-tab" type="button" data-dashboard-tab="clients">Clients</button>
         <button class="dashboard-tab" type="button" data-dashboard-tab="network">Network</button>
         <button class="dashboard-tab" type="button" data-dashboard-tab="services">Services</button>
         <button class="dashboard-tab" type="button" data-dashboard-tab="security">Security</button>
@@ -65,7 +66,11 @@
 
         <div class="dashboard-pages">
           <section class="dashboard-page is-active" id="dashboard-page-overview" data-dashboard-page="overview" aria-label="Overview dashboard">
+            <div class="health-strip" id="health-strip" data-state="unknown" aria-label="Health summary" aria-live="polite"></div>
             <div class="dashboard-grid" id="dashboard-grid-overview"></div>
+          </section>
+          <section class="dashboard-page" id="dashboard-page-clients" data-dashboard-page="clients" aria-label="Clients">
+            <div class="dashboard-grid" id="dashboard-grid-clients"></div>
           </section>
           <section class="dashboard-page" id="dashboard-page-network" data-dashboard-page="network" aria-label="Network dashboard">
             <div class="dashboard-grid" id="dashboard-grid-network"></div>
@@ -117,6 +122,8 @@
   <script src="/js/widgets/inventory-widget.js"></script>
   <script src="/js/widgets/tunnels-widget.js"></script>
   <script src="/js/widgets/remote-admin-widget.js"></script>
+  <script src="/js/widgets/clients-widget.js"></script>
+  <script src="/js/widgets/health-strip.js"></script>
 
   <!-- Dashboard Configuration -->
   <script src="/js/config.js"></script>

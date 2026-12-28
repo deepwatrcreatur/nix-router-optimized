@@ -85,6 +85,10 @@ let
     inherit self eval lib pkgs;
   };
 
+  routerDashboardHealthChecks = import ./router-dashboard-health.nix {
+    inherit self eval lib pkgs;
+  };
+
   routerSecretFileChecks = import ./router-secret-files.nix {
     inherit self lib eval;
   };
@@ -417,6 +421,7 @@ let
   vm-router-ha-vpn-failover = vmHaVpnFailoverCheck;
   vm-router-apply = vmRouterApplyCheck;
   vm-router-hw-sensors = vmHwSensorsCheck;
+  vm-router-dashboard-health = import ./vm/router-dashboard-health.nix { inherit self lib pkgs; };
   vm-router-security-hardened = vmSecurityHardenedCheck;
   vm-router-ha-wan-health = vmHaWanHealthCheck;
   vm-router-technitium-zone-ha = vmTechnitiumZoneHaCheck;
@@ -566,6 +571,7 @@ let
 // routerIpv6RaControlChecks
 // keaChecks
 // routerDashboardInventoryChecks
+// routerDashboardHealthChecks
 // routerSecretFileChecks
 // routerDashboardFirewallChecks
 // routerDashboardServiceControlChecks

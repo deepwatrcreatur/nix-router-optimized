@@ -21,6 +21,7 @@ import urllib.request
 import urllib.error
 import threading
 import select
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlparse, parse_qs, urlencode
@@ -87,6 +88,205 @@ def load_gateway_health_targets(raw):
 
 
 GATEWAY_HEALTH_TARGETS = load_gateway_health_targets(os.environ.get('DASHBOARD_GATEWAY_HEALTH_TARGETS'))
+
+PROMETHEUS_URL = os.environ.get('DASHBOARD_PROMETHEUS_URL', '').rstrip('/')
+OUI_FILE = os.environ.get('DASHBOARD_OUI_FILE', '')
+CLIENTS_STATE_FILE = os.environ.get('DASHBOARD_CLIENTS_STATE_FILE', '')
+try:
+    CLIENTS_HIDDEN_MACS = json.loads(os.environ.get('DASHBOARD_CLIENTS_HIDDEN_MACS', '[]'))
+except json.JSONDecodeError:
+    CLIENTS_HIDDEN_MACS = []
+CLIENTS_SAMPLE_INTERVAL = 60
+# WHY: forget a device that has not been seen for this long, so the seen store
+# stays small on networks with randomised MACs.
+CLIENTS_SEEN_RETENTION = 90 * 24 * 3600
+# Neighbour states: a confirmed entry is online; STALE means present but not
+# confirmed recently; FAILED/INCOMPLETE entries carry no usable MAC.
+NEIGHBOR_ONLINE_STATES = {'REACHABLE', 'DELAY', 'PROBE', 'PERMANENT', 'NOARP'}
+NEIGHBOR_IDLE_STATES = {'STALE'}
+
+
+def format_mac(value):
+    digits = re.sub(r'[^0-9a-f]', '', (value or '').lower())
+    if len(digits) != 12 or digits == '0' * 12:
+        return None
+    return ':'.join(digits[i:i + 2] for i in range(0, 12, 2))
+
+
+def parse_oui_text(lines):
+    """Parse hwdata/IEEE oui.txt lines ('28-6F-B9   (hex)\t\tVendor') to {'286fb9': vendor}."""
+    vendors = {}
+    for line in lines:
+        if '(hex)' not in line:
+            continue
+        prefix, _, vendor = line.partition('(hex)')
+        key = re.sub(r'[^0-9a-f]', '', prefix.lower())
+        vendor = vendor.strip()
+        if len(key) == 6 and vendor:
+            vendors.setdefault(key, vendor)
+    return vendors
+
+
+OUI_CACHE = {'vendors': None}
+OUI_LOCK = threading.Lock()
+
+
+def lookup_vendor(mac):
+    """Vendor for a MAC from the OUI file; None when unknown or no file is configured."""
+    if not mac:
+        return None
+    # GOTCHA: a set locally-administered bit means the MAC is not from an OUI
+    # (phones randomise MACs per network); a lookup would name a wrong vendor.
+    if int(mac[1], 16) & 0x2:
+        return 'Private (randomised MAC)'
+    with OUI_LOCK:
+        if OUI_CACHE['vendors'] is None:
+            vendors = {}
+            if OUI_FILE:
+                try:
+                    with open(OUI_FILE, encoding='utf-8', errors='replace') as handle:
+                        vendors = parse_oui_text(handle)
+                except OSError:
+                    vendors = {}
+            OUI_CACHE['vendors'] = vendors
+        vendors = OUI_CACHE['vendors']
+    return vendors.get(mac.replace(':', '')[:6])
+
+
+def neighbor_presence(state):
+    states = set((state or '').upper().split())
+    if states & NEIGHBOR_ONLINE_STATES:
+        return 'online'
+    if states & NEIGHBOR_IDLE_STATES:
+        return 'idle'
+    return None
+
+
+def update_seen_store(seen, clients, now):
+    """Return the seen store updated with the clients present now, pruned of old entries."""
+    updated = {}
+    for mac, entry in (seen or {}).items():
+        if isinstance(entry, dict) and now - entry.get('lastSeen', 0) <= CLIENTS_SEEN_RETENTION:
+            updated[mac] = dict(entry)
+    for client in clients:
+        if client.get('presence') not in ('online', 'idle'):
+            continue
+        entry = updated.setdefault(client['mac'], {'firstSeen': now, 'lastSeen': now})
+        entry['firstSeen'] = min(entry.get('firstSeen', now), now)
+        entry['lastSeen'] = now
+    return updated
+
+
+class ClientsSeenTracker:
+    """First/last-seen times per MAC, sampled in the background and kept on disk."""
+
+    def __init__(self, path):
+        self.path = Path(path) if path else None
+        self.lock = threading.Lock()
+        self.seen = {}
+        self.last_write = 0.0
+        if self.path:
+            try:
+                loaded = json.loads(self.path.read_text())
+                if isinstance(loaded, dict):
+                    self.seen = loaded
+            except (OSError, ValueError):
+                self.seen = {}
+
+    def snapshot(self):
+        with self.lock:
+            return {mac: dict(entry) for mac, entry in self.seen.items()}
+
+    def record(self, clients, now=None):
+        now = int(now if now is not None else time.time())
+        with self.lock:
+            before = set(self.seen)
+            self.seen = update_seen_store(self.seen, clients, now)
+            new_device = bool(set(self.seen) - before)
+            # WHY: lastSeen moves every sample; writing each minute would wear
+            # flash storage for little gain, so persist on new devices or every 5 min.
+            if self.path and (new_device or now - self.last_write >= 300):
+                self.write()
+                self.last_write = now
+
+    def write(self):
+        try:
+            with NamedTemporaryFile('w', dir=self.path.parent, delete=False, encoding='utf-8') as handle:
+                json.dump(self.seen, handle)
+                temp_name = handle.name
+            os.replace(temp_name, self.path)
+        except OSError as exc:
+            logger.warning('Failed to persist client seen store: %s', exc)
+
+
+CLIENTS_SEEN = ClientsSeenTracker(CLIENTS_STATE_FILE)
+
+
+def summarize_health(gateway_targets, services, failed_units, prometheus=None):
+    """Decide the overall green/amber/red state and the reasons for it.
+
+    Red: the default gateway does not answer, or no upstream target answers.
+    Amber: some upstream targets are down, a monitored unit is not active,
+    systemd reports failed units, or Prometheus alerts are firing.
+    """
+    red, amber = [], []
+    gateway = next((t for t in gateway_targets if t.get('name') == 'Gateway'), None)
+    upstream = [t for t in gateway_targets if t.get('name') != 'Gateway']
+    upstream_up = [t for t in upstream if t.get('status') == 'up']
+
+    if gateway is not None and gateway.get('status') != 'up':
+        red.append(f"Gateway {gateway.get('host')} is not answering")
+    if upstream and not upstream_up:
+        red.append('WAN unreachable: no upstream target answers')
+    elif len(upstream_up) < len(upstream):
+        down = [t.get('name') for t in upstream if t.get('status') != 'up']
+        amber.append(f"{len(down)} of {len(upstream)} upstream targets down: {', '.join(down)}")
+
+    # WHY: 'not-found' means the unit is not installed on this host (the
+    # default service list names optional ones), which is not a fault.
+    inactive = [s for s in services if s.get('status') not in ('active', 'not-found')]
+    for service in inactive:
+        amber.append(f"{service.get('name')} is {service.get('status')}")
+
+    inactive_units = {s.get('systemdUnit') for s in inactive}
+    extra_failed = [unit for unit in failed_units if unit not in inactive_units]
+    if extra_failed:
+        amber.append(f"{len(extra_failed)} failed unit{'s' if len(extra_failed) != 1 else ''}: {', '.join(extra_failed[:5])}")
+
+    firing = (prometheus or {}).get('alertsFiring') or 0
+    if firing:
+        amber.append(f"{firing} alert{'s' if firing != 1 else ''} firing")
+
+    state = 'red' if red else 'amber' if amber else 'green'
+    latencies = [t.get('latency') for t in upstream_up if t.get('latency') is not None]
+    if not upstream:
+        wan_state = 'unknown' if gateway is None else ('up' if gateway.get('status') == 'up' else 'down')
+    else:
+        wan_state = 'up' if len(upstream_up) == len(upstream) else 'down' if not upstream_up else 'degraded'
+
+    return {
+        'state': state,
+        'headline': (red + amber)[0] if red or amber else 'All systems nominal',
+        'reasons': red + amber,
+        'wan': {
+            'state': wan_state,
+            'up': len(upstream_up),
+            'total': len(upstream),
+            'gateway': None if gateway is None else {
+                'host': gateway.get('host'),
+                'status': gateway.get('status'),
+                'latency': gateway.get('latency'),
+            },
+            'latency': min(latencies) if latencies else None,
+        },
+        'services': {
+            'monitored': len([s for s in services if s.get('status') != 'not-found']),
+            'inactive': [{'name': s.get('name'), 'status': s.get('status')} for s in inactive],
+            'failedUnits': list(failed_units),
+            'problemCount': len(inactive) + len(extra_failed),
+        },
+    }
+
 MUTATION_AUTH_TOKEN_FILE = os.environ.get('DASHBOARD_MUTATION_AUTH_TOKEN_FILE', '')
 try:
     DASHBOARD_SERVICE_CONTROL = json.loads(os.environ.get('DASHBOARD_SERVICE_CONTROL_SERVICES', '[]'))
@@ -215,6 +415,10 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             self.handle_dns_stats()
         elif path == '/api/dhcp/leases':
             self.handle_dhcp_leases()
+        elif path == '/api/health/summary':
+            self.handle_health_summary()
+        elif path == '/api/clients':
+            self.handle_clients()
         elif path == '/api/inventory':
             self.handle_inventory()
         elif path == '/api/fail2ban/status':
@@ -515,6 +719,17 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
 
     def handle_services_status(self):
         """Systemd services status"""
+        systemctl, results = self.get_services_status_data()
+        if not systemctl:
+            self.send_json({'services': [], 'error': 'systemctl not found'})
+            return
+
+        self.send_json({
+            'services': results,
+            'controlBoundary': self.get_control_boundary()
+        })
+
+    def get_services_status_data(self):
         services_to_check = DASHBOARD_SERVICES or [
             'nftables',
             'caddy',
@@ -535,19 +750,14 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
                 continue
 
         if not systemctl:
-            self.send_json({'services': [], 'error': 'systemctl not found'})
-            return
+            return None, []
 
         results = []
         for service in services_to_check:
             status = self.get_service_status(systemctl, service)
             status['control'] = self.get_service_control_metadata(status)
             results.append(status)
-
-        self.send_json({
-            'services': results,
-            'controlBoundary': self.get_control_boundary()
-        })
+        return systemctl, results
 
     def get_control_boundary(self):
         """Describe the supported dashboard mutation boundary"""
@@ -1425,7 +1635,11 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
 
     def handle_gateway_health(self):
         """Ping upstream gateways and DNS servers"""
+        self.send_json({'targets': self.get_gateway_health_data()})
+
+    def get_gateway_health_data(self):
         targets = [{'name': 'Gateway', 'host': self.get_default_gateway()}] + GATEWAY_HEALTH_TARGETS
+        targets = [target for target in targets if target['host']]
 
         # Find ping binary - prefer setuid wrapper on NixOS
         ping_cmd = 'ping'
@@ -1439,57 +1653,56 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             except OSError:
                 continue
 
-        results = []
-        for target in targets:
-            if not target['host']:
-                continue
+        # WHY: each probe takes ~2 s; probing in turn made the health summary
+        # wait for every target. Results keep the configured order.
+        with ThreadPoolExecutor(max_workers=max(1, min(len(targets), 8))) as pool:
+            return list(pool.map(lambda target: self.probe_gateway_target(ping_cmd, target), targets))
 
-            try:
-                result = subprocess.run(
-                    [ping_cmd, '-c', '3', '-W', '2', target['host']],
-                    capture_output=True, text=True, timeout=10
-                )
+    def probe_gateway_target(self, ping_cmd, target):
+        try:
+            result = subprocess.run(
+                [ping_cmd, '-c', '3', '-W', '2', target['host']],
+                capture_output=True, text=True, timeout=10
+            )
 
-                latency = None
-                loss = 100.0
-                status = 'down'
+            latency = None
+            loss = 100.0
+            status = 'down'
 
-                if result.returncode == 0:
-                    # Parse ping output for latency
-                    # Example: "rtt min/avg/max/mdev = 1.234/2.345/3.456/0.567 ms"
-                    for line in result.stdout.split('\n'):
-                        if 'avg' in line and '/' in line:
-                            try:
-                                parts = line.split('=')[1].strip().split('/')
-                                latency = float(parts[1])
-                            except:
-                                pass
-                        if 'packet loss' in line:
-                            try:
-                                loss = float(line.split('%')[0].split()[-1])
-                            except:
-                                pass
+            if result.returncode == 0:
+                # Parse ping output for latency
+                # Example: "rtt min/avg/max/mdev = 1.234/2.345/3.456/0.567 ms"
+                for line in result.stdout.split('\n'):
+                    if 'avg' in line and '/' in line:
+                        try:
+                            parts = line.split('=')[1].strip().split('/')
+                            latency = float(parts[1])
+                        except (IndexError, ValueError):
+                            pass
+                    if 'packet loss' in line:
+                        try:
+                            loss = float(line.split('%')[0].split()[-1])
+                        except (IndexError, ValueError):
+                            pass
 
-                    if latency is not None:
-                        status = 'up'
+                if latency is not None:
+                    status = 'up'
 
-                results.append({
-                    'name': target['name'],
-                    'host': target['host'],
-                    'latency': latency,
-                    'loss': loss,
-                    'status': status
-                })
-            except Exception as e:
-                results.append({
-                    'name': target['name'],
-                    'host': target['host'],
-                    'latency': None,
-                    'loss': 100.0,
-                    'status': 'error'
-                })
-
-        self.send_json({'targets': results})
+            return {
+                'name': target['name'],
+                'host': target['host'],
+                'latency': latency,
+                'loss': loss,
+                'status': status
+            }
+        except Exception:
+            return {
+                'name': target['name'],
+                'host': target['host'],
+                'latency': None,
+                'loss': 100.0,
+                'status': 'error'
+            }
 
     def handle_connections_top(self, query):
         """Get top connections by various criteria"""
@@ -1882,6 +2095,293 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
                 'available': False,
                 'message': str(e)
             })
+
+    def handle_health_summary(self):
+        """One band of headline health figures for the Overview page."""
+        try:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                gateway_future = pool.submit(self.get_gateway_health_data)
+                services_future = pool.submit(self.get_services_status_data)
+                prometheus_future = pool.submit(self.get_prometheus_health)
+                clients_future = pool.submit(self.collect_clients)
+                gateway = gateway_future.result()
+                systemctl, services = services_future.result()
+                prometheus = prometheus_future.result()
+                clients = clients_future.result()
+
+            summary = summarize_health(gateway, services, self.get_failed_units(systemctl), prometheus)
+            visible = [client for client in clients if not client.get('hidden')]
+            summary['clients'] = {
+                'active': len([c for c in visible if c.get('presence') in ('online', 'idle')]),
+                'online': len([c for c in visible if c.get('presence') == 'online']),
+                'known': len(visible),
+                'trend': prometheus.get('clientTrend'),
+            }
+            summary['prometheus'] = prometheus
+            summary['generatedAt'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+            self.send_json(summary)
+        except Exception as e:
+            self.send_error_json(500, str(e))
+
+    def get_failed_units(self, systemctl):
+        if not systemctl:
+            return []
+        try:
+            result = subprocess.run(
+                [systemctl, 'list-units', '--state=failed', '--plain', '--no-legend', '--no-pager'],
+                capture_output=True, text=True, timeout=5
+            )
+        except (OSError, subprocess.SubprocessError):
+            return []
+        if result.returncode != 0:
+            return []
+        return [line.split()[0] for line in result.stdout.splitlines() if line.strip()]
+
+    def prometheus_api(self, path, params):
+        # SECURITY: only fixed queries written in this file reach Prometheus;
+        # nothing from the request is forwarded.
+        url = f"{PROMETHEUS_URL}/api/v1/{path}?{urlencode(params)}"
+        with urllib.request.urlopen(url, timeout=3) as response:
+            payload = json.loads(response.read().decode('utf-8'))
+        if payload.get('status') != 'success':
+            raise ValueError(payload.get('error') or 'Prometheus query failed')
+        return payload.get('data', {}).get('result', [])
+
+    def prometheus_scalar(self, query):
+        result = self.prometheus_api('query', {'query': query})
+        if not result:
+            return None
+        try:
+            return float(result[0]['value'][1])
+        except (KeyError, IndexError, TypeError, ValueError):
+            return None
+
+    def get_prometheus_health(self):
+        if not PROMETHEUS_URL:
+            return {'available': False, 'message': 'Prometheus not configured'}
+        now = time.time()
+        try:
+            trend_series = self.prometheus_api('query_range', {
+                'query': 'sum(node_arp_entries)',
+                'start': f'{now - 24 * 3600:.0f}',
+                'end': f'{now:.0f}',
+                'step': '900',
+            })
+            trend = [
+                [int(float(ts)), float(value)]
+                for ts, value in (trend_series[0].get('values', []) if trend_series else [])
+            ]
+            # WHY: docs/router-dashboard.md#health-summary explains how
+            # availability is measured from the router's own Prometheus.
+            up_steps = self.prometheus_scalar('count_over_time((max(up{job="node"}) == 1)[30d:5m])')
+            first_sample = self.prometheus_scalar('min_over_time(timestamp(max(up{job="node"}))[30d:5m])')
+            availability = None
+            window_days = None
+            if up_steps is not None and first_sample is not None:
+                expected = (now - first_sample) // 300 + 1
+                availability = round(min(1.0, up_steps / expected) * 100, 2) if expected > 0 else None
+                window_days = round((now - first_sample) / 86400, 1)
+            reboots = self.prometheus_scalar('changes(max(node_boot_time_seconds{job="node"})[30d:5m])')
+            alerts_24h = self.prometheus_scalar('count(max_over_time(ALERTS{alertstate="firing"}[24h]))')
+            alerts_firing = self.prometheus_scalar('count(ALERTS{alertstate="firing"})')
+            return {
+                'available': True,
+                'clientTrend': trend,
+                'availability30d': availability,
+                'availabilityWindowDays': window_days,
+                'reboots30d': int(reboots) if reboots is not None else 0,
+                'alerts24h': int(alerts_24h) if alerts_24h is not None else 0,
+                'alertsFiring': int(alerts_firing) if alerts_firing is not None else 0,
+            }
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            return {'available': False, 'message': f'Prometheus unavailable: {exc}'}
+
+    def handle_clients(self):
+        """Every device the router knows of: leases, neighbours and declared hosts, by MAC."""
+        try:
+            clients = self.collect_clients()
+            seen = CLIENTS_SEEN.snapshot()
+            for client in clients:
+                entry = seen.get(client['mac']) or {}
+                client['firstSeen'] = self.format_epoch(entry.get('firstSeen'))
+                client['lastSeen'] = self.format_epoch(entry.get('lastSeen'))
+            visible = [c for c in clients if not c.get('hidden')]
+            self.send_json({
+                'available': True,
+                'generatedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                'clients': clients,
+                'networks': sorted({c['network'] for c in clients if c.get('network')}),
+                'vendorDatabase': bool(OUI_FILE),
+                'summary': {
+                    'total': len(visible),
+                    'online': len([c for c in visible if c.get('presence') == 'online']),
+                    'idle': len([c for c in visible if c.get('presence') == 'idle']),
+                    'offline': len([c for c in visible if c.get('presence') == 'offline']),
+                    'hidden': len(clients) - len(visible),
+                },
+            })
+        except Exception as e:
+            self.send_error_json(500, str(e))
+
+    def format_epoch(self, value):
+        if not value:
+            return None
+        return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(value))
+
+    def load_inventory_file(self):
+        if not INVENTORY_FILE:
+            return {}
+        try:
+            return json.loads(Path(INVENTORY_FILE).read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def get_router_mac_addresses(self):
+        macs = set()
+        try:
+            for entry in Path('/sys/class/net').iterdir():
+                try:
+                    mac = format_mac((entry / 'address').read_text())
+                except OSError:
+                    continue
+                if mac:
+                    macs.add(mac)
+        except OSError:
+            pass
+        return macs
+
+    def collect_clients(self):
+        return self.build_clients(
+            self.get_runtime_dhcp_leases(),
+            self.get_runtime_neighbors(),
+            self.load_inventory_file(),
+            self.get_router_mac_addresses(),
+            {format_mac(mac) for mac in CLIENTS_HIDDEN_MACS if format_mac(mac)},
+        )
+
+    def build_clients(self, leases, neighbors, inventory, router_macs, hidden_macs):
+        """Join leases, neighbours and declared hosts into one record per MAC."""
+        clients = {}
+        subnets = inventory.get('subnets', []) or []
+        interfaces = inventory.get('interfaces', []) or []
+        subnet_by_id = {subnet.get('id'): subnet for subnet in subnets}
+
+        def client_for(mac):
+            return clients.setdefault(mac, {
+                'mac': mac,
+                'name': None,
+                'nameSource': None,
+                'leaseHostname': None,
+                'ipv4': [],
+                'ipv6': [],
+                'device': None,
+                'presence': 'offline',
+                'neighborState': None,
+                'lease': None,
+                'reservation': None,
+            })
+
+        def add_address(client, address):
+            try:
+                family = ipaddress.ip_address(address).version
+            except ValueError:
+                return
+            key = 'ipv4' if family == 4 else 'ipv6'
+            if address not in client[key]:
+                client[key].append(address)
+
+        for lease in leases:
+            mac = format_mac(lease.get('hardwareAddress'))
+            if not mac:
+                continue
+            client = client_for(mac)
+            add_address(client, lease.get('address'))
+            client['lease'] = {
+                'address': lease.get('address'),
+                'expires': lease.get('leaseExpires') or None,
+                'scope': lease.get('scope'),
+            }
+            if lease.get('hostname'):
+                client['leaseHostname'] = lease.get('hostname')
+
+        presence_rank = {'offline': 0, 'idle': 1, 'online': 2}
+        for neighbor in neighbors:
+            mac = format_mac(neighbor.get('hardwareAddress'))
+            presence = neighbor_presence(neighbor.get('state'))
+            if not mac or presence is None:
+                continue
+            client = client_for(mac)
+            add_address(client, neighbor.get('address'))
+            if presence_rank[presence] > presence_rank[client['presence']]:
+                client['presence'] = presence
+                client['neighborState'] = neighbor.get('state')
+            if neighbor.get('interface') and not client['device']:
+                client['device'] = neighbor.get('interface')
+
+        declared_by_ip = {}
+        for host in inventory.get('hosts', []) or []:
+            mac = format_mac(host.get('macAddress'))
+            if not mac:
+                if host.get('ipv4Address'):
+                    declared_by_ip[host['ipv4Address']] = host
+                continue
+            client = client_for(mac)
+            if host.get('ipv4Address'):
+                add_address(client, host['ipv4Address'])
+            client['reservation'] = {
+                'address': host.get('ipv4Address'),
+                'source': host.get('sourceKind'),
+                'id': host.get('id'),
+            }
+            client['name'] = host.get('label') or host.get('hostname')
+            client['nameSource'] = 'inventory'
+
+        result = []
+        for client in clients.values():
+            if not client['name']:
+                declared = next((declared_by_ip[a] for a in client['ipv4'] if a in declared_by_ip), None)
+                if declared:
+                    client['name'] = declared.get('label') or declared.get('hostname')
+                    client['nameSource'] = 'inventory'
+                elif client['leaseHostname']:
+                    client['name'] = client['leaseHostname']
+                    client['nameSource'] = 'lease'
+
+            client['ipv4'].sort(key=self.sort_ip_address)
+            client['ipv6'].sort(key=self.sort_ip_address)
+            client['vendor'] = lookup_vendor(client['mac'])
+
+            subnet_id = next(
+                (sid for sid in (self.subnet_id_for_address(a, subnets) for a in client['ipv4']) if sid),
+                None
+            )
+            iface = next((i for i in interfaces if subnet_id and subnet_id in (i.get('subnetRefs') or [])), None)
+            if iface is None and client['device']:
+                iface = next((i for i in interfaces if i.get('device') == client['device']), None)
+            subnet = subnet_by_id.get(subnet_id) or {}
+            client['network'] = (
+                (iface or {}).get('name') or subnet.get('label') or client['device'] or None
+            )
+            client['vlanId'] = (iface or {}).get('vlanId')
+            client['subnet'] = subnet.get('cidr')
+            if not client['device'] and iface:
+                client['device'] = iface.get('device')
+
+            if client['mac'] in router_macs:
+                client['role'] = 'router'
+            elif client['mac'] in hidden_macs:
+                client['role'] = 'infrastructure'
+            else:
+                client['role'] = 'client'
+            client['hidden'] = client['role'] != 'client'
+            result.append(client)
+
+        presence_order = {'online': 0, 'idle': 1, 'offline': 2}
+        return sorted(result, key=lambda c: (
+            presence_order[c['presence']],
+            self.sort_ip_address(c['ipv4'][0]) if c['ipv4'] else (99, ''),
+            c['mac'],
+        ))
 
     def handle_inventory(self):
         """Serve the read-only declarative inventory reduction artifact."""
@@ -3710,9 +4210,22 @@ class DashboardHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     request_queue_size = 128
 
 
+def sample_clients_forever():
+    """Record which clients are present, so first/last seen covers time the page was closed."""
+    sampler = RouterAPIHandler.__new__(RouterAPIHandler)
+    while True:
+        try:
+            CLIENTS_SEEN.record(sampler.collect_clients())
+        except Exception as exc:
+            logger.warning('Client sampling failed: %s', exc)
+        time.sleep(CLIENTS_SAMPLE_INTERVAL)
+
+
 def run_server():
     """Start the HTTP server"""
     handler = RouterAPIHandler
+
+    threading.Thread(target=sample_clients_forever, name='clients-sampler', daemon=True).start()
 
     with DashboardHTTPServer((BIND, PORT), handler) as httpd:
         print(f"Router Dashboard serving on http://{BIND}:{PORT}")

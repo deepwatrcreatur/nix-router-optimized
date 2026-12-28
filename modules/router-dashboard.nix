@@ -14,6 +14,27 @@ let
   cfg = config.services.router-dashboard;
   fail2banSnapshotFile = "/run/router-dashboard/fail2ban-status.json";
   keaLeaseSnapshotFile = "/run/router-dashboard/kea-dhcp4.leases";
+  clientsSeenStateFile = "/var/lib/router-dashboard/clients-seen.json";
+  # The health summary queries the local Prometheus when this host runs one.
+  prometheusCfg = config.services.prometheus;
+  derivedPrometheusUrl =
+    if !prometheusCfg.enable then
+      null
+    else
+      let
+        listen = prometheusCfg.listenAddress;
+        host =
+          if elem listen [ "" "0.0.0.0" "::" "[::]" ] then "127.0.0.1"
+          else if hasInfix ":" listen && !(hasPrefix "[" listen) then "[${listen}]"
+          else listen;
+        # GOTCHA: webExternalUrl with a path moves the whole API under that
+        # path (Prometheus derives --web.route-prefix from it).
+        pathMatch =
+          if prometheusCfg.webExternalUrl == null then null
+          else builtins.match "[A-Za-z][A-Za-z0-9+.-]*://[^/]+(/.*[^/])?/?" prometheusCfg.webExternalUrl;
+        prefix = if pathMatch == null || head pathMatch == null then "" else head pathMatch;
+      in
+      "http://${host}:${toString prometheusCfg.port}${prefix}";
   # Root-published, group-readable copy of the Technitium runtime automation
   # token. The source lives in Technitium's DynamicUser state directory
   # (/var/lib/private, 0700) as a root-only 0400 file, which the unprivileged
@@ -968,6 +989,32 @@ in {
       '';
     };
 
+    prometheusUrl = mkOption {
+      type = types.nullOr types.str;
+      default = derivedPrometheusUrl;
+      defaultText = literalMD ''
+        `http://127.0.0.1:<port>` (plus the `webExternalUrl` path) when
+        `services.prometheus` runs on this host, otherwise `null`.
+      '';
+      example = "http://10.10.10.1:9090";
+      description = ''
+        Prometheus base URL for the Overview health strip: client trend,
+        alerts in the last 24 hours and 30-day availability. `null` leaves
+        those figures out; the overall state still works without them.
+      '';
+    };
+
+    clients.hiddenMacAddresses = mkOption {
+      type = types.listOf (types.strMatching "([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}");
+      default = [ ];
+      example = [ "aa:bb:cc:dd:ee:01" ];
+      description = ''
+        MAC addresses of infrastructure (switches, access points, the HA
+        peer) that the Clients page hides unless "router & infrastructure"
+        is ticked. The router's own interface MACs are always hidden that way.
+      '';
+    };
+
     cloudflareTokenFile = mkOption {
       type = types.nullOr types.str;
       default =
@@ -1023,6 +1070,11 @@ in {
           DASHBOARD_CLAT_STATUS_FILE = if config.services.router-clat.enable or false then "/run/router-clat/status.json" else "";
           DASHBOARD_FAIL2BAN_STATUS_FILE = fail2banSnapshotFile;
           DASHBOARD_KEA_LEASES_FILE = keaLeaseSnapshotFile;
+          DASHBOARD_PROMETHEUS_URL = if cfg.prometheusUrl == null then "" else cfg.prometheusUrl;
+          # WHY: vendor names come from the nixpkgs OUI list, never fetched at runtime.
+          DASHBOARD_OUI_FILE = "${pkgs.hwdata}/share/hwdata/oui.txt";
+          DASHBOARD_CLIENTS_STATE_FILE = clientsSeenStateFile;
+          DASHBOARD_CLIENTS_HIDDEN_MACS = builtins.toJSON cfg.clients.hiddenMacAddresses;
           DASHBOARD_CLOUDFLARE_TOKEN_FILE = if cfg.cloudflareTokenFile != null then cfg.cloudflareTokenFile else "";
           TECHNITIUM_URL = "http://localhost:5380";
           TECHNITIUM_RUNTIME_API_KEY_FILE =
@@ -1050,6 +1102,9 @@ in {
 
           User = "router-dashboard";
           Group = "router-dashboard";
+          # Holds clients-seen.json (first/last seen per MAC).
+          StateDirectory = "router-dashboard";
+          StateDirectoryMode = "0750";
 
           # Security hardening
           ProtectSystem = "strict";
