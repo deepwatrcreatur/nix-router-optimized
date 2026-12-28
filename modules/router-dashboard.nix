@@ -601,9 +601,14 @@ let
   );
 
   # Interfaces whose counters make up the WAN throughput chart.
+  # WHY: role-wan dashboard interfaces, when given, replace the
+  # router-networking WANs rather than adding to them: a PPP or VLAN device
+  # listed there carries the same bytes as the WAN device under it, and
+  # summing both would double the throughput.
+  dashboardWanDevices = map (iface: iface.device) (filter (iface: iface.role == "wan") effectiveInterfaces);
   chartWanDevices = unique (
-    map (iface: iface.device) wanInterfaceEntries
-    ++ map (iface: iface.device) (filter (iface: iface.role == "wan") effectiveInterfaces)
+    if dashboardWanDevices != [ ] then dashboardWanDevices
+    else map (iface: iface.device) wanInterfaceEntries
   );
 
   normalizeRole = role:

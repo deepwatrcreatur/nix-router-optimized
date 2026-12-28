@@ -150,10 +150,11 @@ Each point averages a window of the step, or four scrape intervals if
 that is longer, so `rate()` always has samples. The scrape interval comes
 from `services.prometheus.globalConfig.scrape_interval` (default `1m`).
 
-The WAN interfaces are the `services.router-networking` WANs plus dashboard
-interfaces with role `wan`. With neither, the device of the IPv4 default
-route is used. With PPPoE, add the `ppp` device as a `wan` dashboard
-interface, because the WAN option names the underlying Ethernet device.
+The WAN interfaces are the dashboard interfaces with role `wan`, when
+there are any. They replace the `services.router-networking` WANs, so
+listing a PPP or VLAN device there does not count the same traffic twice
+with the device under it. With neither, the device of the IPv4 default
+route is used.
 
 The gateway charts need the blackbox exporter, which
 `router.monitoring.blackbox` provides:

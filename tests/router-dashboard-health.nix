@@ -130,16 +130,12 @@ in
         globalConfig.scrape_interval = "15s";
       };
       services.router-networking.wans.backup.device = "eth3";
-      services.router-dashboard.interfaces = [
-        { device = "eth0"; label = "WAN"; role = "wan"; }
-        { device = "eth1"; label = "LAN"; role = "lan"; }
-      ];
     }
     ({ config, ... }: {
       assertions = [
         {
           assertion = builtins.fromJSON (envOf config).DASHBOARD_WAN_DEVICES == [ "eth0" "eth3" ];
-          message = "The WAN throughput chart should cover every router-networking WAN once, got ${(envOf config).DASHBOARD_WAN_DEVICES}.";
+          message = "The WAN throughput chart should cover every router-networking WAN, got ${(envOf config).DASHBOARD_WAN_DEVICES}.";
         }
         {
           assertion = (envOf config).DASHBOARD_PROMETHEUS_SCRAPE_INTERVAL == "15s";
@@ -151,6 +147,26 @@ in
           message = "index.html and main.js must load and place the history charts.";
         }
       ];
+    })
+  ];
+
+  # A role-wan dashboard interface (here a PPP device over eth0) replaces the
+  # router-networking WANs, so the same bytes are not summed twice.
+  router-dashboard-charts-explicit-wan-eval = eval.mkNixosEvalCheck "router-dashboard-charts-explicit-wan" [
+    self.nixosModules.router-networking
+    self.nixosModules.router-dashboard
+    baseRouter
+    {
+      services.router-dashboard.interfaces = [
+        { device = "ppp0"; label = "WAN"; role = "wan"; }
+        { device = "eth1"; label = "LAN"; role = "lan"; }
+      ];
+    }
+    ({ config, ... }: {
+      assertions = [{
+        assertion = builtins.fromJSON (envOf config).DASHBOARD_WAN_DEVICES == [ "ppp0" ];
+        message = "Role-wan dashboard interfaces should replace the router-networking WANs, got ${(envOf config).DASHBOARD_WAN_DEVICES}.";
+      }];
     })
   ];
 
