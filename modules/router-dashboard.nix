@@ -600,6 +600,12 @@ let
     }
   );
 
+  # Interfaces whose counters make up the WAN throughput chart.
+  chartWanDevices = unique (
+    map (iface: iface.device) wanInterfaceEntries
+    ++ map (iface: iface.device) (filter (iface: iface.role == "wan") effectiveInterfaces)
+  );
+
   normalizeRole = role:
     if role == "management" then
       "mgmt"
@@ -1071,6 +1077,11 @@ in {
           DASHBOARD_FAIL2BAN_STATUS_FILE = fail2banSnapshotFile;
           DASHBOARD_KEA_LEASES_FILE = keaLeaseSnapshotFile;
           DASHBOARD_PROMETHEUS_URL = if cfg.prometheusUrl == null then "" else cfg.prometheusUrl;
+          # WHY: chart rate() windows must hold at least two scrapes.
+          DASHBOARD_PROMETHEUS_SCRAPE_INTERVAL =
+            let interval = prometheusCfg.globalConfig.scrape_interval or null;
+            in if interval == null then "1m" else interval;
+          DASHBOARD_WAN_DEVICES = builtins.toJSON chartWanDevices;
           # WHY: vendor names come from the nixpkgs OUI list, never fetched at runtime.
           DASHBOARD_OUI_FILE = "${pkgs.hwdata}/share/hwdata/oui.txt";
           DASHBOARD_CLIENTS_STATE_FILE = clientsSeenStateFile;

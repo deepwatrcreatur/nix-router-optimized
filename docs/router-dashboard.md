@@ -1,4 +1,4 @@
-# Router dashboard: health strip, Clients page and activity feed
+# Router dashboard: health strip, Clients page, activity feed and history charts
 
 `services.router-dashboard` serves a local web console. This page covers the
 two surfaces meant for a quick look: the health strip at the top of
@@ -122,6 +122,56 @@ the `systemd-journal` group.
   are not reported as new. Router and infrastructure MACs are never
   reported.
 
+## History charts
+
+History charts show a metric over the last 1h, 6h, 24h or 7d. Each chart
+has its own range buttons, and the browser remembers the choice per chart.
+
+| Chart | Page | Source |
+|---|---|---|
+| Connected Clients | Clients | `sum(node_arp_entries)` |
+| WAN Throughput History | Network | receive and transmit byte rates of the WAN interfaces, in bit/s |
+| Gateway Latency | Network | blackbox ICMP `probe_duration_seconds`, per target |
+| Gateway Packet Loss | Network | `1 - probe_success` averaged per point, per target |
+
+The browser asks `/api/charts?chart=<name>&range=<range>`. The server owns
+every query, so a request can only pick a chart and a range by name; any
+other parameter, chart or range is refused with HTTP 400. Prometheus itself
+is never exposed.
+
+| Range | Step | Points |
+|---|---|---|
+| 1h | 1 min | 61 |
+| 6h | 5 min | 73 |
+| 24h | 15 min | 97 |
+| 7d | 1 h | 169 |
+
+Each point averages a window of the step, or four scrape intervals if
+that is longer, so `rate()` always has samples. The scrape interval comes
+from `services.prometheus.globalConfig.scrape_interval` (default `1m`).
+
+The WAN interfaces are the `services.router-networking` WANs plus dashboard
+interfaces with role `wan`. With neither, the device of the IPv4 default
+route is used. With PPPoE, add the `ppp` device as a `wan` dashboard
+interface, because the WAN option names the underlying Ethernet device.
+
+The gateway charts need the blackbox exporter, which
+`router.monitoring.blackbox` provides:
+
+```nix
+router.monitoring.blackbox = {
+  enable = true;
+  targets = [
+    { name = "ISP gateway"; target = "198.51.100.1"; }
+    { name = "Cloudflare"; target = "1.1.1.1"; }
+  ];
+};
+```
+
+Without it, those charts say what to enable. The live Gateway Health widget
+does not need it: the dashboard pings its targets itself, but keeps no
+history.
+
 ## Checks
 
 - `router-dashboard-health-clients-unit-tests`: state rules, the client
@@ -133,10 +183,16 @@ the `systemd-journal` group.
   write.
 - `router-dashboard-activity-eval`: the HA flag, the journal group and the
   widget reach the page.
+- `router-dashboard-health-clients-unit-tests` also runs `test_charts.py`:
+  the fixed chart queries, ranges, rejected parameters and Prometheus
+  failures.
+- `router-dashboard-charts-eval`: WAN devices, scrape interval and the
+  chart widget reach the page.
 - `router-dashboard-health-clients-eval`: the environment, state directory
   and static assets the page needs.
 - `vm-router-dashboard-health`: a router VM with Prometheus and a DHCP
   client. It checks the summary and the client list with real data, then
-  turns the state amber (stopped unit) and red (gateway gone). Last, it
-  fails a unit and takes a LAN link down, and both appear in the activity
-  feed.
+  turns the state amber (stopped unit) and red (gateway gone). On the
+  way it reads every chart from Prometheus with a blackbox probe, and
+  checks the 7d range and the rejected parameters. Last, it fails a unit
+  and takes a LAN link down, and both appear in the activity feed.
