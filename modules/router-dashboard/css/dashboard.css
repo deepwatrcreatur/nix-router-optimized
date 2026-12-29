@@ -3731,3 +3731,139 @@ a.health-item:focus-visible {
   font-size: 0.85rem;
   pointer-events: none;
 }
+
+/* Network map (/api/topology) */
+.topology-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+}
+
+.topology-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.topology-widget [data-state="up"] { --topology-state: var(--accent-green); }
+.topology-widget [data-state="down"] { --topology-state: var(--accent-red); }
+.topology-widget [data-state="unreachable"] { --topology-state: var(--accent-yellow); }
+.topology-widget [data-state="unknown"] { --topology-state: var(--text-muted); }
+
+.topology-key::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border: 2px solid var(--topology-state, var(--text-secondary));
+  border-radius: 3px;
+}
+
+.topology-key-dashed::before {
+  border-style: dashed;
+}
+
+.topology-message:empty {
+  display: none;
+}
+
+.topology-message {
+  font-size: 0.8rem;
+  color: var(--accent-yellow);
+}
+
+.topology-canvas {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.topology-canvas.is-stale {
+  opacity: 0.45;
+}
+
+.topology-link path {
+  fill: none;
+  stroke: var(--topology-state);
+  stroke-width: 1.5;
+  opacity: 0.7;
+}
+
+.topology-link[data-state="down"] path {
+  stroke-width: 2.5;
+  stroke-dasharray: 3 5;
+  opacity: 1;
+}
+
+.topology-link.is-extra path {
+  stroke-dasharray: 7 4;
+}
+
+.topology-port {
+  font-size: 10px;
+  fill: var(--text-muted);
+}
+
+.topology-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.topology-node rect {
+  fill: var(--bg-widget-solid);
+  stroke: var(--topology-state);
+  stroke-width: 1.2;
+}
+
+.topology-node[data-state="down"] rect {
+  stroke-width: 2.5;
+}
+
+.topology-node.is-unmanaged rect {
+  stroke-dasharray: 5 3;
+}
+
+.topology-node.is-selected rect,
+.topology-node:focus-visible rect {
+  fill: var(--bg-input);
+  stroke-width: 3;
+}
+
+.topology-node circle {
+  fill: var(--topology-state);
+}
+
+.topology-name {
+  font-size: 11.5px;
+  fill: var(--text-primary);
+}
+
+.topology-sub {
+  font-size: 10px;
+  fill: var(--text-secondary);
+}
+
+.topology-guess {
+  font-size: 12px;
+  font-weight: 700;
+  fill: var(--accent-yellow);
+}
+
+.topology-details {
+  flex: 0 0 auto;
+  max-height: 132px;
+  overflow: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.topology-details ul {
+  margin: 4px 0 0 18px;
+}

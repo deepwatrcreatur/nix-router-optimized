@@ -8,6 +8,7 @@
 # client, the kernel neighbour table and a local Prometheus. The state must
 # turn amber when a monitored unit stops and red when the gateway goes away.
 # The activity feed must show a failed unit and a link going down.
+# The network map must follow the gateway going away.
 # The history charts read the same Prometheus, with a blackbox ICMP probe.
 let
   mkRouterTest = import ./lib/mk-router-test.nix {
@@ -143,6 +144,21 @@ mkRouterTest {
         services = [ "nftables" "health-probe-dummy" ];
         gatewayHealth.targets = [ { name = "Upstream"; host = "198.51.100.1"; } ];
         clients.hiddenMacAddresses = [ upstreamMac ];
+        topology = {
+          observer = "router";
+          nodes = {
+            upstream = { kind = "internet"; address = "198.51.100.1"; };
+            wan-switch = { kind = "switch"; managed = false; uplink.node = "upstream"; };
+            router = {
+              kind = "router";
+              uplink = { node = "wan-switch"; ownPort.name = "eth1"; };
+            };
+            # Nothing has these addresses, so the switch before them reads as off.
+            desk-switch = { kind = "switch"; managed = false; uplink.node = "router"; };
+            desk-a = { address = "10.0.10.250"; uplink.node = "desk-switch"; };
+            desk-b = { address = "10.0.10.251"; uplink.node = "desk-switch"; };
+          };
+        };
       };
 
       environment.systemPackages = [ pkgs.curl ];
@@ -251,6 +267,23 @@ mkRouterTest {
         router.succeed("systemctl start health-probe-dummy.service")
         wait_for("/api/health/summary", lambda d: d["state"] == "green", "green again")
 
+    def map_states(d):
+        return {n["id"]: n["state"] for n in d["nodes"]}
+
+    with subtest("the network map judges the declared wiring"):
+        router.succeed("curl -sf http://127.0.0.1:8888/js/config.js | grep -q 'topology: true'")
+        router.succeed("curl -sf http://127.0.0.1:8888/js/widgets/topology-widget.js | grep -q 'class TopologyWidget'")
+        topology = wait_for(
+            "/api/topology",
+            lambda d: d["available"] and map_states(d)["desk-switch"] == "down",
+            "the silent desk switch",
+        )
+        assert map_states(topology) == {
+            "upstream": "up", "wan-switch": "up", "router": "up",
+            "desk-switch": "down", "desk-a": "unreachable", "desk-b": "unreachable",
+        }, topology
+        assert topology["portsAvailable"] and not topology["stale"], topology
+
     with subtest("history charts come from Prometheus through fixed queries"):
         router.wait_for_unit("prometheus-blackbox-exporter.service")
         router.succeed("curl -sf http://127.0.0.1:8888/js/widgets/history-chart-widget.js | grep -q 'class HistoryChartWidget'")
@@ -300,6 +333,10 @@ mkRouterTest {
         assert summary["headline"] == "Gateway 198.51.100.1 is not answering", summary
         assert "WAN unreachable: no upstream target answers" in summary["reasons"], summary
         assert summary["wan"]["state"] == "down", summary
+        topology = wait_for("/api/topology", lambda d: map_states(d)["upstream"] == "down", "the gateway down on the map")
+        # The router's own cable still has link, so its switch is not blamed.
+        assert map_states(topology)["wan-switch"] == "unknown", topology
+
     with subtest("the activity feed shows a unit failure and a link going down"):
         router.fail("systemctl start health-probe-fail.service")
         # Last, because the LAN client stops answering once its link is down.

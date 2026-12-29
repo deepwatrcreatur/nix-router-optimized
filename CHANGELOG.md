@@ -10,6 +10,14 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ### Added
 
+- Network map on the dashboard's Network page: the wiring declared in
+  `services.router-dashboard.topology.{observer,nodes,extraLinks}`, with live
+  state from pings, SNMP port status in Prometheus and the router's own
+  carriers. Unmanaged switches are inferred from what is behind them, and
+  devices behind a failed one show as cut off. Off until nodes are declared.
+  Docs: `docs/router-dashboard.md#network-map`. Checks:
+  `router-dashboard-topology-eval`, `router-dashboard-topology-invalid-eval`,
+  `test_topology.py` and `vm-router-dashboard-health`.
 - Disk retention for flow and IDS logs (on by default). ulogd's flow log was
   never rotated, and EveBox's SQLite store had no size cap; together they
   filled a router's `/` (134 GiB `flow.log`, 50 GiB `events.sqlite`) and Kea

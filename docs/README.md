@@ -129,7 +129,7 @@ from module names alone.
 
 ### Dashboard docs
 
-- [`router-dashboard.md`](./router-dashboard.md) — Overview health strip,
+- [`router-dashboard.md`](./router-dashboard.md) — Network map, Overview health strip,
   Clients page, activity feed and history charts: what each figure means
   and where it comes from
 - [`IMPLEMENTATION-STATUS.md`](./IMPLEMENTATION-STATUS.md) — dashboard/status

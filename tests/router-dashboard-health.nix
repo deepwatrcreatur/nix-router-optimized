@@ -26,6 +26,8 @@ in
     cp ${self}/modules/router-dashboard/api/test_health_clients.py test_health_clients.py
     cp ${self}/modules/router-dashboard/api/test_events.py test_events.py
     cp ${self}/modules/router-dashboard/api/test_charts.py test_charts.py
+    cp ${self}/modules/router-dashboard/api/test_topology.py test_topology.py
+    python3 test_topology.py -v
     python3 test_health_clients.py -v
     python3 test_events.py -v
     python3 test_charts.py -v
@@ -149,6 +151,79 @@ in
       ];
     })
   ];
+
+  router-dashboard-topology-eval = eval.mkNixosEvalCheck "router-dashboard-topology" [
+    self.nixosModules.router-networking
+    self.nixosModules.router-dashboard
+    baseRouter
+    {
+      services.router-dashboard.topology = {
+        observer = "router";
+        nodes = {
+          router = { kind = "router"; };
+          core = {
+            kind = "switch";
+            address = "10.0.10.2";
+            uplink = { node = "router"; ownPort = { name = "gi1"; ifIndex = 1; }; };
+          };
+          desk = { kind = "switch"; managed = false; uplink.node = "core"; };
+        };
+      };
+    }
+    ({ config, ... }: {
+      assertions = [
+        {
+          assertion =
+            let topology = builtins.fromJSON (envOf config).DASHBOARD_TOPOLOGY;
+            in topology.observer == "router"
+              && topology.nodes.core.uplink.ownPort.ifIndex == 1
+              && !topology.nodes.desk.managed;
+          message = "The declared topology should reach the API server.";
+        }
+        {
+          assertion = lib.hasInfix "/js/widgets/topology-widget.js" dashboardIndex
+            && lib.hasInfix "new TopologyWidget(" dashboardMain;
+          message = "index.html and main.js must load and place the network map.";
+        }
+      ];
+    })
+  ];
+
+  router-dashboard-topology-invalid-eval =
+    let
+      # Only this module's own failed messages, so nothing else can satisfy the check.
+      failures = topology:
+        let
+          system = lib.nixosSystem {
+            system = pkgs.stdenv.hostPlatform.system;
+            modules = [
+              self.nixosModules.router-networking
+              self.nixosModules.router-dashboard
+              baseRouter
+              { services.router-dashboard = { inherit topology; }; }
+            ];
+          };
+        in
+        map (entry: entry.message) (builtins.filter
+          (entry: !entry.assertion && lib.hasInfix "router-dashboard topology" entry.message)
+          system.config.assertions);
+      failsWith = text: topology:
+        lib.assertMsg (lib.any (lib.hasInfix text) (failures topology))
+          "Expected a topology assertion containing: ${text}";
+    in
+    assert failsWith "observer must name" { nodes.router = { }; };
+    assert failsWith "must name declared" { observer = "a"; nodes.a.uplink.node = "missing"; };
+    assert failsWith "must name declared" {
+      observer = "a";
+      nodes.a = { };
+      extraLinks = [ { a = "a"; b = "missing"; } ];
+    };
+    assert failsWith "form a loop" {
+      observer = "a";
+      nodes = { a.uplink.node = "b"; b.uplink.node = "a"; };
+    };
+    assert lib.assertMsg (failures { } == [ ]) "An empty topology must be accepted.";
+    pkgs.runCommand "router-dashboard-topology-invalid" { } "touch $out";
 
   # A role-wan dashboard interface (here a PPP device over eth0) replaces the
   # router-networking WANs, so the same bytes are not summed twice.
