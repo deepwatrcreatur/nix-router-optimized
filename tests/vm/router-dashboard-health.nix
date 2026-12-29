@@ -214,9 +214,11 @@ mkRouterTest {
 
     with subtest("page serves the strip and the Clients tab"):
         page = router.succeed("curl -sf http://127.0.0.1:8888/")
+        # GOTCHA: no `grep -q` after curl; it exits at the first match and the
+        # broken pipe then fails curl at random.
         assert 'id="health-strip"' in page and 'data-dashboard-tab="clients"' in page, page[:500]
-        router.succeed("curl -sf http://127.0.0.1:8888/js/widgets/health-strip.js | grep -q 'class HealthStrip'")
-        router.succeed("curl -sf http://127.0.0.1:8888/js/widgets/clients-widget.js | grep -q 'class ClientsWidget'")
+        router.succeed("curl -sf http://127.0.0.1:8888/js/widgets/health-strip.js | grep 'class HealthStrip' >/dev/null")
+        router.succeed("curl -sf http://127.0.0.1:8888/js/widgets/clients-widget.js | grep 'class ClientsWidget' >/dev/null")
 
     with subtest("clients joins the lease, the neighbour entry and the vendor"):
         def lan_client_ready(data):
@@ -271,8 +273,8 @@ mkRouterTest {
         return {n["id"]: n["state"] for n in d["nodes"]}
 
     with subtest("the network map judges the declared wiring"):
-        router.succeed("curl -sf http://127.0.0.1:8888/js/config.js | grep -q 'topology: true'")
-        router.succeed("curl -sf http://127.0.0.1:8888/js/widgets/topology-widget.js | grep -q 'class TopologyWidget'")
+        router.succeed("curl -sf http://127.0.0.1:8888/js/config.js | grep 'topology: true' >/dev/null")
+        router.succeed("curl -sf http://127.0.0.1:8888/js/widgets/topology-widget.js | grep 'class TopologyWidget' >/dev/null")
         topology = wait_for(
             "/api/topology",
             lambda d: d["available"] and map_states(d)["desk-switch"] == "down",
@@ -286,7 +288,7 @@ mkRouterTest {
 
     with subtest("history charts come from Prometheus through fixed queries"):
         router.wait_for_unit("prometheus-blackbox-exporter.service")
-        router.succeed("curl -sf http://127.0.0.1:8888/js/widgets/history-chart-widget.js | grep -q 'class HistoryChartWidget'")
+        router.succeed("curl -sf http://127.0.0.1:8888/js/widgets/history-chart-widget.js | grep 'class HistoryChartWidget' >/dev/null")
         # Traffic across the WAN for the throughput chart.
         router.succeed("ping -c 30 -i 0.2 -s 1400 198.51.100.1")
 
