@@ -477,7 +477,7 @@ def evaluate_topology(topology, probes, ports, carriers):
     down = {name for name, result in results.items() if result['state'] == 'down'}
     if observer in nodes:
         for name, result in results.items():
-            if result['state'] not in ('down', 'unknown') or name == observer:
+            if result['state'] not in ('down', 'unknown') or name == observer or name not in wired:
                 continue
             blockers = sorted(other for other in down - {name}
                               if name not in topology_reachable(observer, neighbours, without=other))

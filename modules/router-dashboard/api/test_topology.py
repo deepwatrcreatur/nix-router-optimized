@@ -132,6 +132,11 @@ class EvaluateTests(unittest.TestCase):
         results, _ = server.evaluate_topology(topology, probes, {}, {})
         self.assertEqual(results["nas"]["state"], "down")
         self.assertEqual(results["island"]["state"], "up")
+        # And an unrelated failure is not what cut them off.
+        behind = ["core", "nas", "pc", "printer", "ap", "phone", "island", "leaf"]
+        results, _ = server.evaluate_topology(
+            topology, {name: name not in behind for name in [*ADDRESSED, *island]}, {}, {})
+        self.assertEqual(results["island"]["state"], "down")
 
 
 class SampleTests(unittest.TestCase):
