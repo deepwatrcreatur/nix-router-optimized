@@ -24,7 +24,9 @@ in
   } ''
     cp ${self}/modules/router-dashboard/api/server.py server.py
     cp ${self}/modules/router-dashboard/api/test_health_clients.py test_health_clients.py
+    cp ${self}/modules/router-dashboard/api/test_events.py test_events.py
     python3 test_health_clients.py -v
+    python3 test_events.py -v
     touch $out
   '';
 
@@ -90,6 +92,29 @@ in
         assertion = (envOf config).DASHBOARD_PROMETHEUS_URL == "http://10.0.0.1:9091/prometheus";
         message = "router-dashboard should follow Prometheus' listen address and webExternalUrl path, got ${(envOf config).DASHBOARD_PROMETHEUS_URL}.";
       }];
+    })
+  ];
+
+  router-dashboard-activity-eval = eval.mkNixosEvalCheck "router-dashboard-activity" [
+    self.nixosModules.router-networking
+    self.nixosModules.router-dashboard
+    baseRouter
+    ({ config, ... }: {
+      assertions = [
+        {
+          assertion = (envOf config).DASHBOARD_HA_EVENTS == "0";
+          message = "Without router-ha the activity feed should fall back to keepalived's own lines.";
+        }
+        {
+          assertion = builtins.elem "systemd-journal" config.users.users.router-dashboard.extraGroups;
+          message = "The activity feed reads the system journal.";
+        }
+        {
+          assertion = lib.hasInfix "/js/widgets/activity-widget.js" dashboardIndex
+            && lib.hasInfix "new ActivityWidget(" dashboardMain;
+          message = "index.html and main.js must load and place the activity feed.";
+        }
+      ];
     })
   ];
 

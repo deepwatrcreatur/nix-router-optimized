@@ -7,6 +7,7 @@
 # The Overview health strip and the Clients page, against real data: a DHCP
 # client, the kernel neighbour table and a local Prometheus. The state must
 # turn amber when a monitored unit stops and red when the gateway goes away.
+# The activity feed must show a failed unit and a link going down.
 let
   mkRouterTest = import ./lib/mk-router-test.nix {
     inherit pkgs lib self;
@@ -84,6 +85,14 @@ mkRouterTest {
           job_name = "node";
           static_configs = [{ targets = [ "127.0.0.1:9100" ]; }];
         }];
+      };
+
+      # A unit the test starts to make it fail, for the activity feed.
+      systemd.services.health-probe-fail = {
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${pkgs.coreutils}/bin/false";
+        };
       };
 
       # A monitored unit the test can stop to turn the state amber.
@@ -211,5 +220,27 @@ mkRouterTest {
         assert summary["headline"] == "Gateway 198.51.100.1 is not answering", summary
         assert "WAN unreachable: no upstream target answers" in summary["reasons"], summary
         assert summary["wan"]["state"] == "down", summary
+    with subtest("the activity feed shows a unit failure and a link going down"):
+        router.fail("systemctl start health-probe-fail.service")
+        # Last, because the LAN client stops answering once its link is down.
+        router.succeed("ip link set eth2 down")
+
+        def has_events(d):
+            kinds = {(e["kind"], e["title"]) for e in d.get("events", [])}
+            return ("unit-failed", "health-probe-fail.service failed") in kinds and ("link-down", "eth2 link down") in kinds
+
+        feed = wait_for("/api/events?hours=1", has_events, "the unit failure and the link-down")
+        assert feed["available"], feed
+        failed = next(e for e in feed["events"] if e["kind"] == "unit-failed")
+        assert failed["severity"] == "E" and failed["detail"] == "result: exit-code", failed
+        down = next(e for e in feed["events"] if e["kind"] == "link-down")
+        assert down["severity"] == "W" and down["interface"] == "eth2", down
+        assert feed["counts"]["E"] >= 1 and feed["counts"]["W"] >= 1, feed
+        assert [e["ts"] for e in feed["events"]] == sorted((e["ts"] for e in feed["events"]), reverse=True), feed
+
+        # The browser picks a window and a limit, never journal matches.
+        for bad in ("match=_SYSTEMD_UNIT=sshd.service", "hours=1000", "limit=0"):
+            code = router.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' 'http://127.0.0.1:8888/api/events?{bad}'").strip()
+            assert code == "400", (bad, code)
   '';
 }

@@ -132,6 +132,14 @@ class Dashboard {
     });
     this.renderWidget('overview', gateway);
 
+    // Activity feed: typed journal events from a fixed server-side allowlist.
+    const activity = new ActivityWidget({
+      id: 'activity',
+      grid: { w: 6, h: 5 },
+      refreshInterval: 30000
+    });
+    this.renderWidget('overview', activity);
+
     // Top connections widget
     const topConns = new TopConnectionsWidget({
       id: 'top-connections',
