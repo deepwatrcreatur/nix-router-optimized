@@ -320,8 +320,8 @@ whose elements carry a counter and expire after two idle hours.
   forward chain would only see the first packets of an offloaded flow.
   `vm-router-dashboard-top-talkers` checks that an offloaded iperf3 flow is
   counted in full.
-- **What is left out.** Multicast and broadcast frames, and anything that
-  is not IPv4 or IPv6 (ARP, for one), are skipped. Traffic to or from the
+- **What is left out.** Frames to or from a multicast or broadcast MAC,
+  and anything that is not IPv4 or IPv6 (ARP, for one), are skipped. Traffic to or from the
   router itself (DNS, the dashboard, SSH) goes to the `router_rx` and
   `router_tx` counters, not to a host.
 - **By MAC, on the LAN side.** A host behind another router or a NAT counts
@@ -352,6 +352,7 @@ most 25 hourly buckets of `maxHosts` hosts.
 - Traffic while the dashboard is stopped is counted at its next read, in
   the hour of that read, as long as the table was not reloaded meanwhile.
 
+Stopping the unit, or turning `topTalkers.enable` off, deletes the table.
 `nftables.service` reloads flush the whole ruleset when it is managed by
 `networking.nftables.ruleset` (router-firewall does). The accounting unit
 is `PartOf` and `ReloadPropagatedFrom` nftables, so it loads the table

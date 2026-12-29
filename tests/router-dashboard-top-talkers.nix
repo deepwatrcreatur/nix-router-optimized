@@ -46,6 +46,10 @@ in
           message = "The accounting table must be reloaded with nftables, whose reload flushes the ruleset.";
         }
         {
+          assertion = config.systemd.services.router-dashboard-accounting.serviceConfig ? ExecStop;
+          message = "Stopping the accounting unit must delete its table, or the per-packet lookups outlive the option.";
+        }
+        {
           assertion = (envOf config).DASHBOARD_TOP_TALKERS == "1"
             && (envOf config).DASHBOARD_TOP_TALKERS_STATE_FILE == "/var/lib/router-dashboard/top-talkers.json";
           message = "topTalkers.enable should reach the API server with a state file in its state directory.";

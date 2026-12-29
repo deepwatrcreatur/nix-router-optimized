@@ -141,6 +141,12 @@ mkRouterTest {
         assert counter_bytes("router_tx") >= 20 * 1400
         assert set_bytes("down", mac) - before < 1400, "pings from the router were counted for the client"
 
+    with subtest("multicast from the client is not counted"):
+        before = set_bytes("up", mac)
+        client.succeed("ping -c 10 -i 0.2 -s 1000 -b 10.0.10.255 || true")
+        client.succeed("ping -c 10 -i 0.2 -s 1000 -t 1 224.0.0.1 || true")
+        assert set_bytes("up", mac) - before < 1000, "broadcast or multicast pings were counted as upload"
+
     with subtest("the dashboard ranks the client"):
         router.wait_until_succeeds(
             "curl -sf 'http://127.0.0.1:8888/api/top-talkers' | "
@@ -162,5 +168,13 @@ mkRouterTest {
             f"jq -e '.hosts[0].down >= {70 * MB}'",
             timeout=150,
         )
+
+    with subtest("stopping the unit removes the table"):
+        router.succeed("systemctl stop router-dashboard-accounting.service")
+        router.fail("nft list table netdev router-accounting")
+        # And a second stop, with the table gone, still succeeds.
+        router.succeed("systemctl start router-dashboard-accounting.service")
+        router.succeed("nft delete table netdev router-accounting")
+        router.succeed("systemctl stop router-dashboard-accounting.service")
   '';
 }

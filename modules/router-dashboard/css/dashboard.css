@@ -4032,8 +4032,10 @@ a.health-item:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
-.top-talkers-down { color: var(--chart-rx); }
-.top-talkers-up { color: var(--chart-tx); }
+/* The chart tokens colour the bar only: as small text they fail contrast on
+   the light theme. The arrows tell the two figures apart. */
+.top-talkers-down,
+.top-talkers-up { color: var(--text-secondary); }
 
 .top-talkers-footer {
   padding: 6px 14px;

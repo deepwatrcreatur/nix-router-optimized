@@ -666,6 +666,7 @@ let
         type filter hook ingress devices = { @DEVICES@ } priority -500; policy accept;
         meta protocol != { ip, ip6 } return
         ether saddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 return
+        ether daddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 return
         fib daddr type local counter name "router_rx" return
         update @up { ether saddr } return
         counter name "unattributed_up"
@@ -680,6 +681,16 @@ let
       }
     }
   '';
+  # INVARIANT: the unit owns this table; stopping it (or turning the option
+  # off) must take the per-packet lookups away, not leave them until reboot.
+  topTalkersStopScript = pkgs.writeShellApplication {
+    name = "router-dashboard-accounting-stop";
+    runtimeInputs = [ pkgs.nftables ];
+    text = ''
+      # "add" first makes the delete a no-op when the table is already gone.
+      printf '%s\n' 'add table netdev ${topTalkersTable}' 'delete table netdev ${topTalkersTable}' | nft -f -
+    '';
+  };
   topTalkersScript = pkgs.writeShellApplication {
     name = "router-dashboard-accounting";
     runtimeInputs = [ pkgs.nftables pkgs.coreutils pkgs.gnused ];
@@ -1313,6 +1324,7 @@ in {
           RemainAfterExit = true;
           ExecStart = getExe topTalkersScript;
           ExecReload = getExe topTalkersScript;
+          ExecStop = getExe topTalkersStopScript;
         };
       };
 
