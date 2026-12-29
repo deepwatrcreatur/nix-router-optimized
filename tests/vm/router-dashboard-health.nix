@@ -8,6 +8,7 @@
 # client, the kernel neighbour table and a local Prometheus. The state must
 # turn amber when a monitored unit stops and red when the gateway goes away.
 # The activity feed must show a failed unit and a link going down.
+# The history charts read the same Prometheus, with a blackbox ICMP probe.
 let
   mkRouterTest = import ./lib/mk-router-test.nix {
     inherit pkgs lib self;
@@ -81,10 +82,46 @@ mkRouterTest {
         enable = true;
         globalConfig.scrape_interval = "5s";
         exporters.node.enable = true;
-        scrapeConfigs = [{
-          job_name = "node";
-          static_configs = [{ targets = [ "127.0.0.1:9100" ]; }];
-        }];
+        # The same exporter and job shape router.monitoring.blackbox emits,
+        # which the gateway history charts read.
+        exporters.blackbox = {
+          enable = true;
+          enableConfigCheck = false;
+          configFile = pkgs.writeText "blackbox.json" (builtins.toJSON {
+            modules.icmp = {
+              prober = "icmp";
+              timeout = "3s";
+              icmp.preferred_ip_protocol = "ip4";
+            };
+          });
+        };
+        scrapeConfigs = [
+          {
+            job_name = "node";
+            static_configs = [{ targets = [ "127.0.0.1:9100" ]; }];
+          }
+          {
+            job_name = "blackbox-icmp";
+            metrics_path = "/probe";
+            params.module = [ "icmp" ];
+            static_configs = [
+              {
+                targets = [ "198.51.100.1" ];
+                labels.friendly_name = "Upstream";
+              }
+              {
+                # Nothing answers here: its timeouts must not read as latency.
+                targets = [ "198.51.100.99" ];
+                labels.friendly_name = "Silent";
+              }
+            ];
+            relabel_configs = [
+              { source_labels = [ "__address__" ]; target_label = "__param_target"; }
+              { source_labels = [ "__param_target" ]; target_label = "instance"; }
+              { target_label = "__address__"; replacement = "127.0.0.1:9115"; }
+            ];
+          }
+        ];
       };
 
       # A unit the test starts to make it fail, for the activity feed.
@@ -132,7 +169,7 @@ mkRouterTest {
     import time
 
     def api(path):
-        return json.loads(router.succeed(f"curl -sf http://127.0.0.1:8888{path}"))
+        return json.loads(router.succeed(f"curl -sf 'http://127.0.0.1:8888{path}'"))
 
     def wait_for(path, predicate, what, timeout=180):
         deadline = time.time() + timeout
@@ -213,6 +250,49 @@ mkRouterTest {
         assert summary["services"]["problemCount"] == 1, summary
         router.succeed("systemctl start health-probe-dummy.service")
         wait_for("/api/health/summary", lambda d: d["state"] == "green", "green again")
+
+    with subtest("history charts come from Prometheus through fixed queries"):
+        router.wait_for_unit("prometheus-blackbox-exporter.service")
+        router.succeed("curl -sf http://127.0.0.1:8888/js/widgets/history-chart-widget.js | grep -q 'class HistoryChartWidget'")
+        # Traffic across the WAN for the throughput chart.
+        router.succeed("ping -c 30 -i 0.2 -s 1400 198.51.100.1")
+
+        def has_points(d, minimum=1):
+            return d.get("available") and d["series"] and all(len(s["points"]) >= minimum for s in d["series"])
+
+        clients_chart = wait_for("/api/charts?chart=clients&range=1h", has_points, "client history")
+        assert clients_chart["step"] == 60 and clients_chart["unit"] == "count", clients_chart
+        assert max(v for _, v in clients_chart["series"][0]["points"]) >= 1, clients_chart
+
+        wan = wait_for(
+            "/api/charts?chart=wan-throughput&range=1h",
+            lambda d: has_points(d) and all(max(v for _, v in s["points"]) > 0 for s in d["series"]),
+            "WAN throughput in both directions",
+        )
+        assert wan["devices"] == ["eth1"], wan
+        assert sorted(s["name"] for s in wan["series"]) == ["Download", "Upload"], wan
+
+        loss = wait_for(
+            "/api/charts?chart=gateway-loss&range=1h",
+            lambda d: d.get("available") and {s["name"] for s in d["series"]} == {"Upstream", "Silent"},
+            "loss for both probes",
+        )
+        by_name = {s["name"]: s["points"] for s in loss["series"]}
+        assert all(v == 0 for _, v in by_name["Upstream"]), loss
+        assert by_name["Silent"] and all(v == 100 for _, v in by_name["Silent"]), loss
+        latency = wait_for("/api/charts?chart=gateway-latency&range=1h", has_points, "gateway latency")
+        # Only successful probes count, so the silent target has no latency at all.
+        assert [s["name"] for s in latency["series"]] == ["Upstream"], latency
+        assert latency["unit"] == "ms", latency
+        assert all(v < 1000 for _, v in latency["series"][0]["points"]), latency
+
+        week = api("/api/charts?chart=clients&range=7d")
+        assert week["step"] == 3600 and week["end"] - week["start"] == 7 * 86400, week
+
+        # Only named charts and ranges; PromQL from the request is refused.
+        for bad in ("chart=clients&query=up", "chart=sum(up)", "chart=clients&range=30d"):
+            code = router.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' 'http://127.0.0.1:8888/api/charts?{bad}'").strip()
+            assert code == "400", (bad, code)
 
     with subtest("losing the gateway turns the state red"):
         wanSimulator.succeed("ip link set eth1 down")

@@ -600,6 +600,17 @@ let
     }
   );
 
+  # Interfaces whose counters make up the WAN throughput chart.
+  # WHY: role-wan dashboard interfaces, when given, replace the
+  # router-networking WANs rather than adding to them: a PPP or VLAN device
+  # listed there carries the same bytes as the WAN device under it, and
+  # summing both would double the throughput.
+  dashboardWanDevices = map (iface: iface.device) (filter (iface: iface.role == "wan") effectiveInterfaces);
+  chartWanDevices = unique (
+    if dashboardWanDevices != [ ] then dashboardWanDevices
+    else map (iface: iface.device) wanInterfaceEntries
+  );
+
   normalizeRole = role:
     if role == "management" then
       "mgmt"
@@ -1071,6 +1082,11 @@ in {
           DASHBOARD_FAIL2BAN_STATUS_FILE = fail2banSnapshotFile;
           DASHBOARD_KEA_LEASES_FILE = keaLeaseSnapshotFile;
           DASHBOARD_PROMETHEUS_URL = if cfg.prometheusUrl == null then "" else cfg.prometheusUrl;
+          # WHY: chart rate() windows must hold at least two scrapes.
+          DASHBOARD_PROMETHEUS_SCRAPE_INTERVAL =
+            let interval = prometheusCfg.globalConfig.scrape_interval or null;
+            in if interval == null then "1m" else interval;
+          DASHBOARD_WAN_DEVICES = builtins.toJSON chartWanDevices;
           # WHY: vendor names come from the nixpkgs OUI list, never fetched at runtime.
           DASHBOARD_OUI_FILE = "${pkgs.hwdata}/share/hwdata/oui.txt";
           DASHBOARD_CLIENTS_STATE_FILE = clientsSeenStateFile;

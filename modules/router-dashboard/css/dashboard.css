@@ -3679,3 +3679,55 @@ a.health-item:focus-visible {
   color: var(--text-muted);
   text-align: center;
 }
+
+/* History charts (/api/charts) */
+.history-range {
+  display: inline-flex;
+  gap: 2px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.history-range-btn {
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.75rem;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.history-range-btn:hover {
+  color: var(--text-primary);
+}
+
+.history-range-btn.is-active {
+  background: var(--accent-primary);
+  color: var(--text-inverted);
+}
+
+.history-chart-container {
+  position: relative;
+  height: 100%;
+  min-height: 160px;
+  padding: 8px 12px 12px;
+}
+
+.history-chart-message[hidden] {
+  display: none;
+}
+
+.history-chart-message {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  pointer-events: none;
+}

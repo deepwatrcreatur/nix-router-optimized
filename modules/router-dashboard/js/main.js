@@ -228,6 +228,22 @@ class Dashboard {
     });
     this.renderWidget('clients', clients);
 
+    // History charts: fixed, named Prometheus queries served by /api/charts.
+    [
+      { page: 'clients', id: 'history-clients', chart: 'clients', title: 'Connected Clients', w: 12 },
+      { page: 'network', id: 'history-wan', chart: 'wan-throughput', title: 'WAN Throughput History', w: 6 },
+      { page: 'network', id: 'history-gateway-latency', chart: 'gateway-latency', title: 'Gateway Latency', w: 6 },
+      { page: 'network', id: 'history-gateway-loss', chart: 'gateway-loss', title: 'Gateway Packet Loss', w: 6 }
+    ].forEach(entry => {
+      this.renderWidget(entry.page, new HistoryChartWidget({
+        id: entry.id,
+        chart: entry.chart,
+        title: entry.title,
+        grid: { w: entry.w, h: 4 },
+        refreshInterval: 60000
+      }));
+    });
+
     const vpn = new VpnWidget({
       id: 'vpn-status',
       grid: { w: 12, h: 5 },

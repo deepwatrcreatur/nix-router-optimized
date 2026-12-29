@@ -97,6 +97,112 @@ try:
 except json.JSONDecodeError:
     CLIENTS_HIDDEN_MACS = []
 CLIENTS_SAMPLE_INTERVAL = 60
+
+
+def parse_duration_seconds(value, default=60):
+    """Prometheus duration ('15s', '1m', '1h30m') to seconds; default when unparseable."""
+    if not isinstance(value, str):
+        return default
+    units = {'ms': 0.001, 's': 1, 'm': 60, 'h': 3600, 'd': 86400, 'w': 604800, 'y': 31536000}
+    parts = re.findall(r'(\d+)(ms|s|m|h|d|w|y)', value.strip())
+    if not parts or ''.join(n + u for n, u in parts) != value.strip():
+        return default
+    seconds = sum(int(n) * units[u] for n, u in parts)
+    return seconds if seconds > 0 else default
+
+
+PROMETHEUS_SCRAPE_INTERVAL = parse_duration_seconds(os.environ.get('DASHBOARD_PROMETHEUS_SCRAPE_INTERVAL', '1m'))
+try:
+    DASHBOARD_WAN_DEVICES = json.loads(os.environ.get('DASHBOARD_WAN_DEVICES', '[]'))
+except json.JSONDecodeError:
+    DASHBOARD_WAN_DEVICES = []
+INTERFACE_NAME_RE = re.compile(r'^[A-Za-z0-9_.:@-]{1,32}$')
+# Range name -> (span seconds, step seconds); about 60-170 points each.
+CHART_RANGES = {
+    '1h': (3600, 60),
+    '6h': (6 * 3600, 300),
+    '24h': (24 * 3600, 900),
+    '7d': (7 * 86400, 3600),
+}
+BLACKBOX_JOB = 'blackbox-icmp'
+
+
+def promql_device_matcher(devices):
+    """An anchored PromQL regex for exact interface names, or None if none are valid."""
+    names = [d for d in devices if isinstance(d, str) and INTERFACE_NAME_RE.match(d)]
+    if not names:
+        return None
+    # GOTCHA: '.' is the only regex metacharacter the name charset allows; the
+    # doubled backslash survives PromQL string unescaping as a literal '\.'.
+    return '|'.join(name.replace('.', '\\\\.') for name in sorted(set(names)))
+
+
+def build_chart_queries(chart, range_name, wan_devices, scrape_interval):
+    """The fixed PromQL for a named chart.
+
+    SECURITY: this is the only place chart PromQL is written. Requests choose
+    a chart and a range by name; nothing they send is put into a query except
+    through these allowlists. Returns None for an unknown chart or range.
+    """
+    if range_name not in CHART_RANGES:
+        return None
+    span, step = CHART_RANGES[range_name]
+    # WHY: rate() needs at least two samples in its window, and windows no
+    # shorter than the step leave no gaps between points.
+    window = f'{int(max(step, 4 * scrape_interval))}s'
+    spec = {'chart': chart, 'range': range_name, 'span': span, 'step': step, 'window': window}
+    if chart == 'clients':
+        spec.update(unit='count', series=[
+            {'name': 'Neighbour entries', 'query': 'sum(node_arp_entries{job="node"})'},
+        ])
+    elif chart == 'wan-throughput':
+        matcher = promql_device_matcher(wan_devices)
+        if matcher is None:
+            spec.update(unit='bps', series=[], message='No WAN interface is known to the dashboard')
+            return spec
+        spec.update(unit='bps', devices=sorted(set(d for d in wan_devices if isinstance(d, str) and INTERFACE_NAME_RE.match(d))), series=[
+            {'name': 'Download', 'query': f'sum(rate(node_network_receive_bytes_total{{job="node",device=~"{matcher}"}}[{window}])) * 8'},
+            {'name': 'Upload', 'query': f'sum(rate(node_network_transmit_bytes_total{{job="node",device=~"{matcher}"}}[{window}])) * 8'},
+        ])
+    elif chart == 'gateway-latency':
+        # WHY: blackbox records probe_duration_seconds for failed probes too
+        # (the time until the timeout); averaging those in would show an
+        # outage as a latency spike. Only successful probes count; a window
+        # with none has no point, and the loss chart shows the outage.
+        succeeded = (
+            f'probe_duration_seconds{{job="{BLACKBOX_JOB}"}}'
+            f' and on (instance, friendly_name) probe_success{{job="{BLACKBOX_JOB}"}} == 1'
+        )
+        spec.update(unit='ms', labelSeries='friendly_name', series=[
+            {'query': f'avg by (friendly_name) (avg_over_time(({succeeded})[{window}:{int(scrape_interval)}s]) * 1000)'},
+        ])
+    elif chart == 'gateway-loss':
+        spec.update(unit='percent', labelSeries='friendly_name', series=[
+            {'query': f'avg by (friendly_name) ((1 - avg_over_time(probe_success{{job="{BLACKBOX_JOB}"}}[{window}])) * 100)'},
+        ])
+    else:
+        return None
+    return spec
+
+
+def chart_series_from_result(spec_series, result, label_series=None):
+    """Prometheus matrix results to [{name, points: [[ts, value], ...]}]."""
+    series = []
+    for entry in result:
+        metric = entry.get('metric', {})
+        name = metric.get(label_series) if label_series else None
+        name = name or metric.get('instance') or spec_series.get('name') or 'value'
+        points = []
+        for ts, value in entry.get('values', []):
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if number != number or number in (float('inf'), float('-inf')):
+                continue
+            points.append([int(float(ts)), round(number, 3)])
+        series.append({'name': name, 'points': points})
+    return series
 # WHY: forget a device that has not been seen for this long, so the seen store
 # stays small on networks with randomised MACs.
 CLIENTS_SEEN_RETENTION = 90 * 24 * 3600
@@ -649,6 +755,8 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             self.handle_clients()
         elif path == '/api/events':
             self.handle_events(query)
+        elif path == '/api/charts':
+            self.handle_charts(query)
         elif path == '/api/inventory':
             self.handle_inventory()
         elif path == '/api/fail2ban/status':
@@ -2476,6 +2584,74 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             'counts': counts,
             'events': events,
         })
+
+    def get_wan_devices(self):
+        """WAN interfaces from the module, else the device of the IPv4 default route."""
+        devices = [d for d in DASHBOARD_WAN_DEVICES if isinstance(d, str) and INTERFACE_NAME_RE.match(d)]
+        if devices:
+            return devices
+        try:
+            result = subprocess.run(['ip', '-j', 'route', 'show', 'default'], capture_output=True, text=True, timeout=3)
+            routes = json.loads(result.stdout or '[]')
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            return []
+        return sorted({r['dev'] for r in routes if isinstance(r, dict) and isinstance(r.get('dev'), str)})
+
+    def handle_charts(self, query):
+        """History for one named chart over a named range, from the local Prometheus."""
+        # SECURITY: a fixed parameter set; PromQL is never taken from the request.
+        unknown = sorted(set(query) - {'chart', 'range'})
+        if unknown:
+            self.send_error_json(400, f'Unsupported parameter: {unknown[0]}')
+            return
+        chart = (query.get('chart') or [''])[0]
+        range_name = (query.get('range') or ['24h'])[0]
+        spec = build_chart_queries(chart, range_name, self.get_wan_devices(), PROMETHEUS_SCRAPE_INTERVAL)
+        if spec is None:
+            self.send_error_json(400, f'Unknown chart or range: {chart!r} {range_name!r}')
+            return
+        response = {
+            'chart': chart,
+            'range': range_name,
+            'step': spec['step'],
+            'unit': spec['unit'],
+            'ranges': list(CHART_RANGES),
+            'series': [],
+        }
+        if 'devices' in spec:
+            response['devices'] = spec['devices']
+        if not PROMETHEUS_URL:
+            response.update(available=False, message='Prometheus not configured')
+            self.send_json(response)
+            return
+        if spec.get('message'):
+            response.update(available=False, message=spec['message'])
+            self.send_json(response)
+            return
+        # WHY: end at now, not at a step boundary, so the newest point is
+        # current; Prometheus evaluates at start + k * step either way.
+        end = int(time.time())
+        start = end - spec['span']
+        response.update(start=start, end=end)
+        try:
+            for series_spec in spec['series']:
+                result = self.prometheus_api('query_range', {
+                    'query': series_spec['query'],
+                    'start': str(start),
+                    'end': str(end),
+                    'step': str(spec['step']),
+                })
+                response['series'].extend(chart_series_from_result(series_spec, result, spec.get('labelSeries')))
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            response.update(available=False, message=f'Prometheus unavailable: {exc}', series=[])
+            self.send_json(response)
+            return
+        response['series'].sort(key=lambda item: item['name'])
+        if chart.startswith('gateway-') and not response['series']:
+            response.update(available=False, message='No gateway probes in Prometheus: enable router.monitoring.blackbox with targets')
+        else:
+            response['available'] = True
+        self.send_json(response)
 
     def handle_clients(self):
         """Every device the router knows of: leases, neighbours and declared hosts, by MAC."""
