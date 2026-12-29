@@ -418,21 +418,26 @@ def evaluate_topology(topology, probes, ports, carriers):
 
     neighbours = {name: set() for name in nodes}
     for link in links:
-        neighbours[link['a']].add(link['b'])
-        neighbours[link['b']].add(link['a'])
         seen_ports = [state for state in (port_state(link['a'], link['aPort']), port_state(link['b'], link['bPort'])) if state]
         link['port'] = None if not seen_ports else all(state['up'] for state in seen_ports)
         link['speed'] = next((state['speed'] for state in seen_ports if state.get('speed')), None)
+        # WHY: a spare cable known to be dead is no second path. A dead uplink
+        # stays in: the device on it is the one to report.
+        if not (link['extra'] and link['port'] is False):
+            neighbours[link['a']].add(link['b'])
+            neighbours[link['b']].add(link['a'])
 
     alive = {name for name in nodes if probes.get(name) is True}
     if observer in nodes:
         alive.add(observer)
 
+    wired = topology_reachable(observer, neighbours) if observer in nodes else set()
     results = {}
     for name, node in nodes.items():
         connected = topology_reachable(observer, neighbours, without=name)
-        # Everything that can only be reached through this node.
-        behind = set(nodes) - connected - {name} if observer in nodes and name != observer else set()
+        # Everything that can only be reached through this node. Devices with no
+        # declared path to the observer at all prove nothing about it.
+        behind = wired - connected - {name} if name in wired and name != observer else set()
         answering = behind & alive
         silent = {other for other in behind if probes.get(other) is False}
         own_ports = [link['port'] for link in links if name in (link['a'], link['b']) and link['port'] is not None]
@@ -2946,20 +2951,21 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
 
     def sample_topology(self, ping_cmd):
         nodes = TOPOLOGY.get('nodes', {})
-        addresses = {name: node['address'] for name, node in nodes.items()
-                     if node.get('address') and name != TOPOLOGY.get('observer')}
         # A device that has not (yet) taken its declared address is found by MAC.
         # GOTCHA: only while the declared address is unresolved, so an old
         # neighbour entry cannot replace an address that is in use.
         before = self.get_runtime_neighbors()
         leases = self.get_runtime_dhcp_leases()
-        for name in addresses:
-            addresses[name] = topology_address(nodes[name], before, leases)
+        addresses = {name: topology_address(node, before, leases) for name, node in nodes.items()
+                     if name != TOPOLOGY.get('observer')}
+        silent = {name: False for name, address in addresses.items() if not address and nodes[name].get('macAddress')}
+        addresses = {name: address for name, address in addresses.items() if address}
         with ThreadPoolExecutor(max_workers=16) as pool:
             answers = dict(zip(addresses, pool.map(lambda a: self.ping_once(ping_cmd, a), addresses.values())))
         # Some devices drop ping but must answer ARP; the ping just refreshed the entry.
         resolved = {entry['address'] for entry in self.get_runtime_neighbors() if entry['state'] == 'REACHABLE'}
         answers = {name: answered or addresses[name] in resolved for name, answered in answers.items()}
+        answers.update(silent)
         ports, ports_available = self.get_switch_ports()
         return TOPOLOGY_MONITOR.update(answers, ports, self.get_carriers(), ports_available, addresses=addresses)
 

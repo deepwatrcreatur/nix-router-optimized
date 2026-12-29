@@ -216,8 +216,8 @@ Every 15 seconds the dashboard gathers:
 | Switch port has link | `ifOperStatus` in Prometheus, by `instance` = the switch's `address` and `ifIndex` |
 | Router port has link | the kernel's carrier for the observer's port named `name` |
 
-Set `macAddress` on a DHCP device to have it found at whatever address it
-holds now; its details then show both addresses.
+Set `macAddress` on a DHCP device to have it found at whatever IPv4
+address it holds now; its details then show both addresses.
 
 Port states are as old as the last SNMP scrape. They need the SNMP exporter's
 `if_mib` module, scraped with the switch address as `instance`; without it

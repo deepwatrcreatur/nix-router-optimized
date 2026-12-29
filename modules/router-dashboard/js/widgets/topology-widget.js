@@ -53,8 +53,10 @@ class TopologyWidget extends BaseWidget {
       const node = target.closest('[data-node]');
       if (!node) return false;
       this.selected = node.dataset.node;
-      canvas.querySelectorAll('[data-node]').forEach(element =>
-        element.classList.toggle('is-selected', element === node));
+      canvas.querySelectorAll('[data-node]').forEach(element => {
+        element.classList.toggle('is-selected', element === node);
+        element.setAttribute('aria-pressed', String(element === node));
+      });
       this.renderDetails();
       return true;
     };
@@ -77,10 +79,13 @@ class TopologyWidget extends BaseWidget {
       if (data.stale) messages.push(`Checks have stopped; this map is from ${new Date(data.generatedAt).toLocaleTimeString()}.`);
       if (!data.portsAvailable) messages.push('Switch port states are unavailable, so only pings are used.');
       this.showMessage(messages.join(' '));
-      const { down = 0, unreachable = 0, up = 0 } = data.summary;
+      const { down = 0, unreachable = 0, unknown = 0, up = 0 } = data.summary;
       if (data.stale) this.setBadge('unknown', 'STALE');
       else if (down) this.setBadge('down', `${down} DOWN${unreachable ? `, ${unreachable} CUT OFF` : ''}`);
-      else this.setBadge('up', `${up} UP`);
+      else this.setBadge('up', `${up} UP${unknown ? `, ${unknown} UNKNOWN` : ''}`);
+      // The page polls faster than the server samples.
+      if (data.generatedAt === this.drawnSample) return;
+      this.drawnSample = data.generatedAt;
       this.renderMap();
       this.renderDetails();
     } catch (error) {
@@ -211,7 +216,12 @@ class TopologyWidget extends BaseWidget {
         <title>${this.escapeHtml(title)}</title><path d="${this.linkPath(from, to)}"/>${text}</g>`;
     }).join('');
 
-    const boxes = nodes.map(node => {
+    // Drawn column by column, so Tab moves through the map as it is read.
+    const ordered = [...nodes].sort((a, b) => {
+      const [left, right] = [spots.get(a.id), spots.get(b.id)];
+      return left.x - right.x || left.y - right.y;
+    });
+    const boxes = ordered.map(node => {
       const { x, y } = spots.get(node.id);
       const state = TopologyWidget.stateLabels[node.state] || node.state;
       const label = node.label.length > 22 ? `${node.label.slice(0, 21)}…` : node.label;
@@ -219,7 +229,7 @@ class TopologyWidget extends BaseWidget {
       if (!node.managed) classes.push('is-unmanaged');
       if (node.id === this.selected) classes.push('is-selected');
       return `<g class="${classes.join(' ')}" data-node="${this.escapeHtml(node.id)}" data-state="${this.escapeHtml(node.state)}"
-          transform="translate(${x} ${y})" tabindex="0" role="button"
+          transform="translate(${x} ${y})" tabindex="0" role="button" aria-pressed="${node.id === this.selected}"
           aria-label="${this.escapeHtml(`${node.label}, ${node.kind}, ${state}`)}">
         <title>${this.escapeHtml(`${node.label}: ${state}. ${node.reason}`)}</title>
         <rect width="${width}" height="${height}" rx="5"/>

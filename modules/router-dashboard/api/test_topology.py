@@ -117,6 +117,45 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(links[("router", "nas")]["state"], "unknown")
 
 
+    def test_dead_spare_cable_is_no_second_path(self):
+        spare = {"a": "router", "b": "nas", "aPort": {"name": "eth2"}}
+        topology = {**TOPOLOGY, "extraLinks": [spare]}
+        silent = ["core", "nas", "pc", "printer", "ap", "phone"]
+        results, links = judge(silent=silent, topology=topology, carriers={"eth2": False})
+        self.assertEqual(results["nas"]["state"], "unreachable")
+        self.assertEqual(links[("router", "nas")]["state"], "down")
+
+    def test_unconnected_devices_prove_nothing(self):
+        island = {"island": {"address": "10.9.0.1"}, "leaf": {"address": "10.9.0.2", "uplink": uplink("island")}}
+        topology = {**TOPOLOGY, "nodes": {**TOPOLOGY["nodes"], **island}}
+        probes = {name: name != "nas" for name in [*ADDRESSED, *island]}
+        results, _ = server.evaluate_topology(topology, probes, {}, {})
+        self.assertEqual(results["nas"]["state"], "down")
+        self.assertEqual(results["island"]["state"], "up")
+
+
+class SampleTests(unittest.TestCase):
+    def test_device_known_only_by_mac_is_probed_where_it_is(self):
+        topology = {"observer": "router", "nodes": {
+            "router": {},
+            "phone": {"macAddress": "aa:bb:cc:00:00:01", "uplink": uplink("router")},
+            "gone": {"macAddress": "aa:bb:cc:00:00:02", "uplink": uplink("router")},
+        }}
+        handler = server.RouterAPIHandler.__new__(server.RouterAPIHandler)
+        neighbors = [{"address": "10.0.0.70", "hardwareAddress": "aa:bb:cc:00:00:01", "state": "STALE"}]
+        with mock.patch.object(server, "TOPOLOGY", topology), \
+                mock.patch.object(server, "TOPOLOGY_MONITOR", server.TopologyMonitor(topology)), \
+                mock.patch.object(handler, "get_runtime_neighbors", return_value=neighbors), \
+                mock.patch.object(handler, "get_runtime_dhcp_leases", return_value=[]), \
+                mock.patch.object(handler, "get_switch_ports", return_value=({}, False)), \
+                mock.patch.object(handler, "ping_once", side_effect=lambda _cmd, address: address == "10.0.0.70"):
+            handler.sample_topology("ping")
+            data = handler.sample_topology("ping")
+        nodes = {node["id"]: node for node in data["nodes"]}
+        self.assertEqual((nodes["phone"]["state"], nodes["phone"]["currentAddress"]), ("up", "10.0.0.70"))
+        self.assertEqual(nodes["gone"]["state"], "down")
+
+
 class MonitorTests(unittest.TestCase):
     def sample(self, monitor, now, silent=()):
         answers = {name: name not in silent for name in ADDRESSED}

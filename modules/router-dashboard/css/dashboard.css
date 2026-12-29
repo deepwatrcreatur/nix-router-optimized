@@ -3774,7 +3774,7 @@ a.health-item:focus-visible {
 
 .topology-message {
   font-size: 0.8rem;
-  color: var(--accent-yellow);
+  color: var(--text-secondary);
 }
 
 .topology-canvas {
@@ -3806,7 +3806,7 @@ a.health-item:focus-visible {
 
 .topology-port {
   font-size: 10px;
-  fill: var(--text-muted);
+  fill: var(--text-secondary);
 }
 
 .topology-node {
@@ -3851,7 +3851,7 @@ a.health-item:focus-visible {
 .topology-guess {
   font-size: 12px;
   font-weight: 700;
-  fill: var(--accent-yellow);
+  fill: var(--text-primary);
 }
 
 .topology-details {
