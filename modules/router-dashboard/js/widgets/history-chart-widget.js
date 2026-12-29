@@ -30,7 +30,7 @@ class HistoryChartWidget extends BaseWidget {
 
   getMarkup() {
     const buttons = this.ranges.map(range =>
-      `<button type="button" class="history-range-btn${range === this.range ? ' is-active' : ''}" data-range="${range}">${range}</button>`
+      `<button type="button" class="history-range-btn${range === this.range ? ' is-active' : ''}" data-range="${range}" aria-pressed="${range === this.range}">${range}</button>`
     ).join('');
     return `
       <div class="widget-header">
@@ -62,6 +62,7 @@ class HistoryChartWidget extends BaseWidget {
     }
     this.container.querySelectorAll('.history-range-btn').forEach(button => {
       button.classList.toggle('is-active', button.dataset.range === range);
+      button.setAttribute('aria-pressed', String(button.dataset.range === range));
     });
     this.onTick();
   }
@@ -111,7 +112,11 @@ class HistoryChartWidget extends BaseWidget {
       const params = new URLSearchParams({ chart: this.chartName, range: this.range });
       data = await this.fetchAPI(`/charts?${params}`);
     } catch (error) {
-      if (serial === this.requestSerial) this.showMessage(error.message);
+      if (serial !== this.requestSerial) return;
+      // Clear the old series: left behind the message it would pass as current.
+      this.hideLoading();
+      this.showMessage(error.message);
+      this.renderChart({}, []);
       return;
     }
     // A range switch while a slower request was in flight: keep the newest.
@@ -128,10 +133,19 @@ class HistoryChartWidget extends BaseWidget {
     this.renderChart(data, data.series || []);
   }
 
+  themeColor(name, fallback) {
+    const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return value || fallback;
+  }
+
   renderChart(data, series) {
     const ctx = document.getElementById(`${this.id}-chart`);
     if (!ctx || !window.Chart) return;
     this.unit = data.unit;
+    // Theme tokens, so axis and legend text stay readable on the light theme.
+    const muted = this.themeColor('--text-muted', '#94a3b8');
+    const primary = this.themeColor('--text-primary', '#cbd5e1');
+    const border = this.themeColor('--border-subtle', 'rgba(148, 163, 184, 0.1)');
 
     // One shared axis: every step from start to end, so series with gaps
     // line up and missing samples show as breaks rather than joined lines.
@@ -158,7 +172,11 @@ class HistoryChartWidget extends BaseWidget {
     if (this.chart) {
       this.chart.data.labels = labels;
       this.chart.data.datasets = datasets;
-            this.chart.update('none');
+      this.chart.options.scales.x.ticks.color = muted;
+      this.chart.options.scales.y.ticks.color = muted;
+      this.chart.options.scales.y.grid.color = border;
+      this.chart.options.plugins.legend.labels.color = primary;
+      this.chart.update('none');
       return;
     }
 
@@ -174,7 +192,7 @@ class HistoryChartWidget extends BaseWidget {
           x: {
             grid: { display: false },
             ticks: {
-              color: '#94a3b8',
+              color: muted,
               maxTicksLimit: 6,
               maxRotation: 0,
               callback: (_value, index) => this.formatTimestamp(this.chart ? this.chart.data.labels[index] : labels[index])
@@ -182,14 +200,14 @@ class HistoryChartWidget extends BaseWidget {
           },
           y: {
             beginAtZero: true,
-            grid: { color: 'rgba(148, 163, 184, 0.1)' },
-            ticks: { color: '#94a3b8', callback: value => this.formatValue(value, this.unit) }
+            grid: { color: border },
+            ticks: { color: muted, callback: value => this.formatValue(value, this.unit) }
           }
         },
         plugins: {
           legend: {
             display: true,
-            labels: { color: '#cbd5e1', boxWidth: 12 }
+            labels: { color: primary, boxWidth: 12 }
           },
           tooltip: {
             backgroundColor: 'rgba(15, 23, 42, 0.9)',
