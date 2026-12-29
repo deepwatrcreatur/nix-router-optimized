@@ -3888,6 +3888,10 @@ a.health-item:focus-visible {
   padding: 4px 0;
 }
 
+[data-theme="light"] .search-results {
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+
 .search-group + .search-group {
   border-top: 1px solid var(--border-subtle);
 }

@@ -274,16 +274,19 @@ come up as you type, grouped by kind:
 | Group | Matches on | Enter goes to |
 |---|---|---|
 | Clients | name, lease hostname, MAC, IPv4/IPv6, vendor, network | the Clients page, filtered to that client's row |
-| Interfaces | device, label, role (dashboard and inventory interfaces) | the interface's widget on Network |
+| Interfaces | device, label, role (dashboard and inventory interfaces) | the interface's widget on Network; an interface only the inventory knows (a VPN link, say) opens the inventory's Interfaces view |
 | Services | name, systemd unit, status | the Services widget |
 | Inventory | host label, hostname, IP, MAC; subnet label, CIDR, gateway | the Inventory page, filtered to that entry |
 | Recent events | the last 24h of the activity feed | the Activity widget |
-| Widgets | widget title | that widget, on its page |
+| Widgets | widget title, page name, widget id | that widget, on its page |
 
 Every word typed must match. A label that starts with the query ranks
 above one that only contains it, and that above a match in other fields.
 Each group shows at most six results. Arrow keys move through the results,
-Enter or a click opens one, and Escape clears the box.
+Enter or a click opens one, and Escape clears the box. Opening an inventory
+entry resets the Inventory widget's tab and status filter first, so an
+earlier choice there cannot hide it. The jump scrolls instantly when the
+browser asks for reduced motion.
 
 The search runs in the browser over `/api/clients`, `/api/services/status`,
 `/api/inventory` and `/api/events`. They are fetched when the box gains

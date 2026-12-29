@@ -298,7 +298,7 @@ in
         }
         {
           assertion = lib.hasInfix "focusSearchResult(mac)" (builtins.readFile ../modules/router-dashboard/js/widgets/clients-widget.js)
-            && lib.hasInfix "focusSearchResult(text)" (builtins.readFile ../modules/router-dashboard/js/widgets/inventory-widget.js);
+            && lib.hasInfix "focusSearchResult(target)" (builtins.readFile ../modules/router-dashboard/js/widgets/inventory-widget.js);
           message = "Search results jump to a client row and an inventory entry through focusSearchResult().";
         }
       ];

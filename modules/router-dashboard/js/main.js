@@ -297,7 +297,8 @@ class Dashboard {
     if (!widgetId) return;
     const element = document.querySelector(`[data-widget-id="${widgetId}"]`);
     if (!element) return;
-    element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    element.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
     const panel = element.querySelector('.widget') || element;
     panel.classList.add('is-search-match');
     setTimeout(() => panel.classList.remove('is-search-match'), 2000);

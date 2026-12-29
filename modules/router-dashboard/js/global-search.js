@@ -77,7 +77,10 @@
       });
     });
 
-    const addInterface = (device, label, role) => {
+    // Configured interfaces have a widget on Network; the others (VPN links,
+    // interfaces left out of the dashboard config) open the inventory's
+    // Interfaces view instead.
+    const addInterface = (device, label, role, hasWidget) => {
       if (!device || seenInterfaces.has(device)) return;
       seenInterfaces.add(device);
       items.push({
@@ -85,13 +88,14 @@
         label: device,
         detail: [label, role].filter(Boolean).join(' · '),
         keywords: [label, role],
-        page: 'network',
-        widget: `iface-${device}`
+        ...(hasWidget
+          ? { page: 'network', widget: `iface-${device}` }
+          : { page: 'inventory', widget: 'inventory-browser', focus: { view: 'interfaces', text: device } })
       });
     };
-    (data.interfaces || []).forEach(iface => addInterface(iface.device, iface.label, iface.role));
+    (data.interfaces || []).forEach(iface => addInterface(iface.device, iface.label, iface.role, true));
     ((data.inventory && data.inventory.interfaces) || []).forEach(iface =>
-      addInterface(iface.device, iface.name, iface.role));
+      addInterface(iface.device, iface.name, iface.role, false));
 
     (data.services || []).forEach(service => {
       items.push({
@@ -204,7 +208,12 @@
     }
 
     refresh() {
-      if (this.loading || Date.now() - this.loadedAt < this.cacheMs) return this.loading;
+      if (this.loading) return this.loading;
+      if (Date.now() - this.loadedAt < this.cacheMs) {
+        // Refocused with the query still there: show the cached results.
+        this.render();
+        return null;
+      }
       const sources = {
         clients: this.fetchJSON('/clients').then(d => d.clients || []),
         services: this.fetchJSON('/services/status').then(d => (Array.isArray(d) ? d : d.services || [])),
@@ -262,9 +271,11 @@
             </div>`;
           }).join('')}
         </div>`).join('');
-      this.panel.innerHTML = html || `<div class="search-empty">${this.loading ? 'Loading…' : 'No matches'}</div>`;
+      this.panel.innerHTML = html
+        || `<div class="search-empty" role="status" aria-live="polite">${this.loading ? 'Loading…' : 'No matches'}</div>`;
       this.panel.hidden = false;
-      this.input.setAttribute('aria-expanded', 'true');
+      // Expanded only when there are options; the empty message is a status.
+      this.input.setAttribute('aria-expanded', String(this.flat.length > 0));
       this.highlight();
     }
 

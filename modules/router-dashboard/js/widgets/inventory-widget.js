@@ -181,8 +181,19 @@ class InventoryWidget extends BaseWidget {
     }
   }
 
-  /** Global search: filter the inventory to one host or subnet. */
-  focusSearchResult(text) {
+  /**
+   * Global search: show one entry. The target is the filter text, or
+   * { view, text } for an entry outside the Hosts view (an interface).
+   * The view and status filter are reset, or a tab or status chip left
+   * selected earlier could hide the result.
+   */
+  focusSearchResult(target) {
+    const { view = 'hosts', text = '' } = typeof target === 'object' && target !== null ? target : { text: target };
+    this.activeView = view;
+    this.statusFilter = 'all';
+    this.container?.querySelectorAll('.inventory-view-tab').forEach(tab => {
+      tab.classList.toggle('is-active', tab.dataset.inventoryView === this.activeView);
+    });
     const input = this.container?.querySelector(`#${this.id}-filter`);
     if (input) input.value = text;
     this.filter = String(text).trim().toLowerCase();

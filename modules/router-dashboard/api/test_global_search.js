@@ -56,6 +56,22 @@ test('interfaces from config and inventory appear once each', () => {
   assert.equal(group.items[0].widget, 'iface-eth1');
 });
 
+test('a configured interface opens its widget; an inventory-only one, the inventory', () => {
+  const byLabel = Object.fromEntries(items.filter(item => item.kind === 'interface').map(item => [item.label, item]));
+  assert.deepEqual([byLabel.eth2.page, byLabel.eth2.widget, byLabel.eth2.focus], ['network', 'iface-eth2', undefined]);
+  assert.deepEqual([byLabel.wg0.page, byLabel.wg0.widget, byLabel.wg0.focus],
+    ['inventory', 'inventory-browser', { view: 'interfaces', text: 'wg0' }]);
+});
+
+test('services and widgets jump to their widget', () => {
+  const service = searchItems(items, 'kea-dhcp4-server').find(group => group.kind === 'service').items[0];
+  assert.deepEqual([service.page, service.widget], ['services', 'services']);
+  const widget = searchItems(items, 'gateway health').find(group => group.kind === 'widget').items[0];
+  assert.deepEqual([widget.page, widget.widget], ['overview', 'gateway']);
+  // Widgets also match on their page name.
+  assert.deepEqual(labels(searchItems(items, 'overview').find(group => group.kind === 'widget')), ['Gateway Health']);
+});
+
 test('inventory hosts and subnets focus the inventory filter', () => {
   const groups = searchItems(items, '10.0.10.30');
   const inventory = groups.find(group => group.kind === 'inventory');
