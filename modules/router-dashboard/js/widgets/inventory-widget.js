@@ -188,7 +188,7 @@ class InventoryWidget extends BaseWidget {
    * selected earlier could hide the result.
    */
   focusSearchResult(target) {
-    const { view = 'hosts', text = '' } = typeof target === 'object' && target !== null ? target : { text: target };
+    const { view = 'hosts', text = '', id = null } = typeof target === 'object' && target !== null ? target : { text: target };
     this.activeView = view;
     this.statusFilter = 'all';
     this.container?.querySelectorAll('.inventory-view-tab').forEach(tab => {
@@ -197,12 +197,16 @@ class InventoryWidget extends BaseWidget {
     const input = this.container?.querySelector(`#${this.id}-filter`);
     if (input) input.value = text;
     this.filter = String(text).trim().toLowerCase();
+    // A substring filter also keeps eth0.100 for "eth0" (or 10.0.10.100 for
+    // 10.0.10.10); select the exact match so an earlier selection cannot stay
+    // in the detail pane.
+    const exact = (items, keys) => (items || []).find(item =>
+      (id != null && item.id === id)
+      || (id == null && keys.some(key => String(item[key] || '').toLowerCase() === this.filter)));
     if (view === 'interfaces') {
-      // A substring filter also keeps eth0.100 for "eth0"; select the exact
-      // match so an earlier selection cannot stay in the detail pane.
-      const exact = (this.inventory?.interfaces || []).find(iface =>
-        [iface.device, iface.name].some(v => String(v || '').toLowerCase() === this.filter));
-      this.selectedInterfaceId = exact?.id ?? null;
+      this.selectedInterfaceId = exact(this.inventory?.interfaces, ['device', 'name'])?.id ?? null;
+    } else if (view === 'hosts') {
+      this.selectedHostId = exact(this.inventory?.hosts, ['ipv4Address', 'label', 'hostname', 'macAddress'])?.id ?? null;
     }
     this.renderActiveView();
   }

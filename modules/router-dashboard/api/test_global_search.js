@@ -11,7 +11,7 @@ const data = {
   interfaces: [{ device: 'eth1', label: 'WAN', role: 'wan' }, { device: 'eth2', label: 'LAN', role: 'lan' }],
   inventory: {
     interfaces: [{ device: 'eth2', name: 'lan', role: 'lan' }, { device: 'wg0', name: 'vpn', role: 'vpn' }],
-    hosts: [{ label: 'Printer', hostname: 'printer', ipv4Address: '10.0.10.30', macAddress: 'aa:bb:cc:dd:ee:30' }],
+    hosts: [{ id: 'host:printer', label: 'Printer', hostname: 'printer', ipv4Address: '10.0.10.30', macAddress: 'aa:bb:cc:dd:ee:30' }],
     subnets: [{ label: 'lan', cidr: '10.0.10.0/24', gatewayAddress: '10.0.10.1' }]
   },
   services: [{ name: 'kea-dhcp4-server', systemdUnit: 'kea-dhcp4-server.service', status: 'failed' }],
@@ -76,7 +76,8 @@ test('inventory hosts and subnets focus the inventory filter', () => {
   const groups = searchItems(items, '10.0.10.30');
   const inventory = groups.find(group => group.kind === 'inventory');
   assert.deepEqual(labels(inventory), ['Printer']);
-  assert.equal(inventory.items[0].focus, '10.0.10.30');
+  // The id lets the inventory select this host, not one whose address contains it.
+  assert.deepEqual(inventory.items[0].focus, { view: 'hosts', text: '10.0.10.30', id: 'host:printer' });
   const subnet = searchItems(items, '10.0.10.0/24').find(group => group.kind === 'inventory');
   assert.equal(subnet.items[0].focus, '10.0.10.0/24');
 });

@@ -117,7 +117,7 @@
         keywords: [host.hostname, host.ipv4Address, host.macAddress, host.sourceKind],
         page: 'inventory',
         widget: 'inventory-browser',
-        focus: host.ipv4Address || host.label
+        focus: { view: 'hosts', text: host.ipv4Address || host.label, id: host.id }
       });
     });
     (inventory.subnets || []).forEach(subnet => {
