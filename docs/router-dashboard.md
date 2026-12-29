@@ -257,9 +257,14 @@ polkit check), so the dashboard user needs no extra rights.
 
 Each interface with a DHCP server gives its bound leases (address, MAC,
 hostname, expiry) and its static leases. A static lease the client has
-taken shows once, as bound. A static lease nobody has taken shows without
-an expiry, with the MAC taken from its client ID. The widget's provider is
-`networkd`, with one section per interface.
+taken shows once, as bound. A static lease nobody has taken shows in the
+DHCP widget without an expiry, with the MAC taken from its client ID, but
+it is not runtime evidence: the Clients page and the inventory overlay
+ignore it, so a reserved host that never connected stays `reserved`. The
+widget's provider is `networkd`, with one section per interface.
+
+networkd's leases come last, after Technitium and Kea, and not at all when
+the inventory declares a Kea scope, the same rule the DHCP widget follows.
 
 ## Checks
 

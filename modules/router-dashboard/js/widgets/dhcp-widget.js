@@ -90,7 +90,7 @@ class DhcpWidget extends BaseWidget {
         scopesEl.innerHTML = data.scopes.map(scope => `
           <div class="dhcp-scope-badge ${scope.enabled ? 'scope-enabled' : 'scope-disabled'}">
             <span class="scope-name">${scope.name}</span>
-            <span class="scope-range">${scope.startAddress} - ${scope.endAddress}</span>
+            ${scope.startAddress && scope.endAddress ? `<span class="scope-range">${scope.startAddress} - ${scope.endAddress}</span>` : ''}
             <span class="scope-count">${scope.leaseCount} leases</span>
             ${utilHtml}
             ${declinedHtml}

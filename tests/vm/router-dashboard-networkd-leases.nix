@@ -131,5 +131,8 @@ mkRouterTest {
         entry = next(c for c in data["clients"] if c["mac"] == "${clientMac}")
         assert entry["name"] == "netclient" and entry["nameSource"] == "lease", entry
         assert entry["ipv4"] == [client_ip], entry
+        # The untaken static lease is configuration, not runtime evidence.
+        reserved = next((c for c in data["clients"] if c["mac"] == "${staticMac}"), None)
+        assert reserved is None or reserved["lease"] is None, reserved
   '';
 }

@@ -115,6 +115,57 @@ class ParseNetworkdLeasesTests(unittest.TestCase):
             self.assertEqual(server.parse_networkd_dhcp_server_leases(bad), [], bad)
 
 
+class MalformedAndOverlapTests(unittest.TestCase):
+    def iface(self, name, *leases):
+        return {"Name": name, "DHCPServer": {"Leases": list(leases)}}
+
+    def lease(self, address, **extra):
+        record = {"Address": address, "HardwareAddressLength": 6, "HardwareAddress": chaddr("00:11:32:00:00:01")}
+        record.update(extra)
+        return record
+
+    def test_non_string_hostname_is_dropped_not_fatal(self):
+        leases = server.parse_networkd_dhcp_server_leases({"Interfaces": [
+            self.iface("eth2", self.lease([10, 0, 0, 5], Hostname=42), self.lease([10, 0, 0, 6], Hostname=["x"])),
+        ]})
+        self.assertEqual([(l["address"], l["hostname"]) for l in leases], [("10.0.0.5", ""), ("10.0.0.6", "")])
+
+    def test_booleans_are_not_bytes(self):
+        leases = server.parse_networkd_dhcp_server_leases({"Interfaces": [
+            self.iface("eth2", self.lease([True, 0, 0, 1]), self.lease([10, 0, 0, 7], HardwareAddressLength=True,
+                                                                        ExpirationRealtimeUSec=True)),
+        ]})
+        self.assertEqual(len(leases), 1)
+        self.assertEqual(leases[0]["address"], "10.0.0.7")
+        self.assertEqual((leases[0]["hardwareAddress"], leases[0]["expire_epoch"]), ("", 0))
+
+    def test_same_address_on_two_interfaces_keeps_both(self):
+        leases = server.parse_networkd_dhcp_server_leases({"Interfaces": [
+            self.iface("eth2", self.lease([192, 168, 1, 10])),
+            self.iface("eth3", self.lease([192, 168, 1, 10])),
+        ]})
+        self.assertEqual([l["interface"] for l in leases], ["eth2", "eth3"])
+
+
+class RuntimeLeasesTests(unittest.TestCase):
+    """Runtime evidence (Clients, inventory) from networkd's leases."""
+
+    def handler(self, kea_scope=None):
+        handler = server.RouterAPIHandler.__new__(server.RouterAPIHandler)
+        handler.get_kea_dhcp_leases = lambda: []
+        handler.get_technitium_token = lambda: None
+        handler.get_kea_scope_from_inventory = lambda: kea_scope
+        handler.get_networkd_dhcp_leases = lambda: server.parse_networkd_dhcp_server_leases(DESCRIPTION)
+        return handler
+
+    def test_untaken_static_leases_are_not_runtime_evidence(self):
+        addresses = [lease["address"] for lease in self.handler().get_runtime_dhcp_leases()]
+        self.assertEqual(addresses, ["10.0.10.20", "10.0.10.77"])
+
+    def test_a_declared_kea_scope_wins_over_networkd(self):
+        self.assertEqual(self.handler(kea_scope={"name": "lan"}).get_runtime_dhcp_leases(), [])
+
+
 class FakeResult:
     def __init__(self, stdout, returncode=0):
         self.stdout = stdout

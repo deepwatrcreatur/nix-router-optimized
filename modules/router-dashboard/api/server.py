@@ -586,7 +586,8 @@ NETWORKD_DHCP_ENABLED = os.environ.get('DASHBOARD_NETWORKD_DHCP', '0') == '1'
 
 def _networkd_bytes(value):
     """networkd prints addresses and hardware addresses as JSON byte arrays."""
-    if not isinstance(value, list) or not all(isinstance(b, int) and 0 <= b <= 255 for b in value):
+    # GOTCHA: bool is an int subclass; JSON true/false are not bytes.
+    if not isinstance(value, list) or not all(type(b) is int and 0 <= b <= 255 for b in value):
         return None
     return bytes(value)
 
@@ -594,7 +595,7 @@ def _networkd_bytes(value):
 def _networkd_lease_mac(lease):
     chaddr = _networkd_bytes(lease.get('HardwareAddress'))
     length = lease.get('HardwareAddressLength')
-    if chaddr and isinstance(length, int) and 0 < length <= len(chaddr):
+    if chaddr and type(length) is int and 0 < length <= len(chaddr):
         return ':'.join(f'{b:02x}' for b in chaddr[:length])
     # WHY: a lease made from a client ID alone (htype 1 + MAC) still names the device.
     client_id = _networkd_bytes(lease.get('ClientId'))
@@ -626,11 +627,12 @@ def parse_networkd_dhcp_server_leases(description):
                     continue
                 expire_epoch = 0
                 expiry = lease.get('ExpirationRealtimeUSec')
-                if kind == 'Leases' and isinstance(expiry, int) and expiry > 0:
+                if kind == 'Leases' and type(expiry) is int and expiry > 0:
                     expire_epoch = expiry // 1_000_000
+                hostname = lease.get('Hostname')
                 leases.append({
                     'address': socket.inet_ntoa(address),
-                    'hostname': (lease.get('Hostname') or '').rstrip('.'),
+                    'hostname': hostname.rstrip('.') if isinstance(hostname, str) else '',
                     'hardwareAddress': _networkd_lease_mac(lease),
                     'leaseExpires': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(expire_epoch)) if expire_epoch else '',
                     'expire_epoch': expire_epoch,
@@ -638,13 +640,15 @@ def parse_networkd_dhcp_server_leases(description):
                     'interface': name,
                     'static': kind == 'StaticLeases',
                 })
-    # A static lease the client has taken also shows as bound: keep the bound one.
-    by_address = {}
+    # A static lease the client has taken also shows as bound: keep the bound
+    # one. Keyed per interface: two segments may hand out the same address.
+    by_key = {}
     for lease in leases:
-        current = by_address.get(lease['address'])
+        key = (lease['interface'], lease['address'])
+        current = by_key.get(key)
         if current is None or (current['static'] and not lease['static']):
-            by_address[lease['address']] = lease
-    return sorted(by_address.values(), key=lambda lease: socket.inet_aton(lease['address']))
+            by_key[key] = lease
+    return sorted(by_key.values(), key=lambda lease: (socket.inet_aton(lease['address']), lease['interface']))
 
 
 # Activity feed (/api/events): typed events from a narrow allowlist of journal sources.
@@ -3765,7 +3769,13 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
                     lease['interface'] = interface_name
             return kea_leases
 
-        return self.get_networkd_dhcp_leases()
+        # INVARIANT: same precedence as handle_dhcp_leases(): a declared Kea
+        # scope means Kea serves DHCP, even before it has handed out a lease.
+        if self.get_kea_scope_from_inventory() is not None:
+            return []
+        # WHY: a static lease nobody has taken is configuration, not runtime
+        # evidence; counting it would mark a never-seen host as leased.
+        return [lease for lease in self.get_networkd_dhcp_leases() if not lease['static']]
 
     def get_networkd_dhcp_leases(self):
         """Leases held by systemd-networkd's DHCP server, or [] when it is not in use."""
