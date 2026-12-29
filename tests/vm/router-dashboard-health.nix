@@ -104,10 +104,17 @@ mkRouterTest {
             job_name = "blackbox-icmp";
             metrics_path = "/probe";
             params.module = [ "icmp" ];
-            static_configs = [{
-              targets = [ "198.51.100.1" ];
-              labels.friendly_name = "Upstream";
-            }];
+            static_configs = [
+              {
+                targets = [ "198.51.100.1" ];
+                labels.friendly_name = "Upstream";
+              }
+              {
+                # Nothing answers here: its timeouts must not read as latency.
+                targets = [ "198.51.100.99" ];
+                labels.friendly_name = "Silent";
+              }
+            ];
             relabel_configs = [
               { source_labels = [ "__address__" ]; target_label = "__param_target"; }
               { source_labels = [ "__param_target" ]; target_label = "instance"; }
@@ -265,12 +272,19 @@ mkRouterTest {
         assert wan["devices"] == ["eth1"], wan
         assert sorted(s["name"] for s in wan["series"]) == ["Download", "Upload"], wan
 
+        loss = wait_for(
+            "/api/charts?chart=gateway-loss&range=1h",
+            lambda d: d.get("available") and {s["name"] for s in d["series"]} == {"Upstream", "Silent"},
+            "loss for both probes",
+        )
+        by_name = {s["name"]: s["points"] for s in loss["series"]}
+        assert all(v == 0 for _, v in by_name["Upstream"]), loss
+        assert by_name["Silent"] and all(v == 100 for _, v in by_name["Silent"]), loss
         latency = wait_for("/api/charts?chart=gateway-latency&range=1h", has_points, "gateway latency")
+        # Only successful probes count, so the silent target has no latency at all.
         assert [s["name"] for s in latency["series"]] == ["Upstream"], latency
         assert latency["unit"] == "ms", latency
-        loss = api("/api/charts?chart=gateway-loss&range=1h")
-        assert loss["available"] and loss["series"][0]["name"] == "Upstream", loss
-        assert all(v == 0 for _, v in loss["series"][0]["points"]), loss
+        assert all(v < 1000 for _, v in latency["series"][0]["points"]), latency
 
         week = api("/api/charts?chart=clients&range=7d")
         assert week["step"] == 3600 and week["end"] - week["start"] == 7 * 86400, week

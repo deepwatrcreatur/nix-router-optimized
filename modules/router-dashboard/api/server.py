@@ -165,8 +165,16 @@ def build_chart_queries(chart, range_name, wan_devices, scrape_interval):
             {'name': 'Upload', 'query': f'sum(rate(node_network_transmit_bytes_total{{job="node",device=~"{matcher}"}}[{window}])) * 8'},
         ])
     elif chart == 'gateway-latency':
+        # WHY: blackbox records probe_duration_seconds for failed probes too
+        # (the time until the timeout); averaging those in would show an
+        # outage as a latency spike. Only successful probes count; a window
+        # with none has no point, and the loss chart shows the outage.
+        succeeded = (
+            f'probe_duration_seconds{{job="{BLACKBOX_JOB}"}}'
+            f' and on (instance, friendly_name) probe_success{{job="{BLACKBOX_JOB}"}} == 1'
+        )
         spec.update(unit='ms', labelSeries='friendly_name', series=[
-            {'query': f'avg by (friendly_name) (avg_over_time(probe_duration_seconds{{job="{BLACKBOX_JOB}"}}[{window}]) * 1000)'},
+            {'query': f'avg by (friendly_name) (avg_over_time(({succeeded})[{window}:{int(scrape_interval)}s]) * 1000)'},
         ])
     elif chart == 'gateway-loss':
         spec.update(unit='percent', labelSeries='friendly_name', series=[

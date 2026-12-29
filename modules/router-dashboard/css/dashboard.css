@@ -3715,6 +3715,10 @@ a.health-item:focus-visible {
   padding: 8px 12px 12px;
 }
 
+.history-chart-message[hidden] {
+  display: none;
+}
+
 .history-chart-message {
   position: absolute;
   inset: 0;

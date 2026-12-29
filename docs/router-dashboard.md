@@ -131,7 +131,7 @@ has its own range buttons, and the browser remembers the choice per chart.
 |---|---|---|
 | Connected Clients | Clients | `sum(node_arp_entries)` |
 | WAN Throughput History | Network | receive and transmit byte rates of the WAN interfaces, in bit/s |
-| Gateway Latency | Network | blackbox ICMP `probe_duration_seconds`, per target |
+| Gateway Latency | Network | blackbox ICMP `probe_duration_seconds` of successful probes only, per target; failed probes report their timeout as a duration, so they are left to the loss chart |
 | Gateway Packet Loss | Network | `1 - probe_success` averaged per point, per target |
 
 The browser asks `/api/charts?chart=<name>&range=<range>`. The server owns

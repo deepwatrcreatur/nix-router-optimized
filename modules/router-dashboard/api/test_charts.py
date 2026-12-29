@@ -59,6 +59,9 @@ class BuildChartQueriesTests(unittest.TestCase):
         latency = server.build_chart_queries("gateway-latency", "6h", [], 15)
         loss = server.build_chart_queries("gateway-loss", "6h", [], 15)
         self.assertIn('probe_duration_seconds{job="blackbox-icmp"}', latency["series"][0]["query"])
+        # Failed probes report their timeout as a duration: only successes count.
+        self.assertIn('and on (instance, friendly_name) probe_success{job="blackbox-icmp"} == 1', latency["series"][0]["query"])
+        self.assertIn("[300s:15s]", latency["series"][0]["query"])
         self.assertIn('probe_success{job="blackbox-icmp"}', loss["series"][0]["query"])
         self.assertEqual(latency["labelSeries"], "friendly_name")
 
