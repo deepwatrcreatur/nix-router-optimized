@@ -115,10 +115,14 @@ class ClientsWidget extends BaseWidget {
   }
 
   /** Global search: show one client by MAC, whatever the current filters hide. */
-  focusSearchResult(mac) {
+  focusSearchResult(target) {
+    const { mac, hidden = false } = typeof target === 'object' && target !== null ? target : { mac: target };
     const byId = suffix => this.container.querySelector(`#${this.id}-${suffix}`);
     const client = (this.clients || []).find(entry => entry.mac === mac);
-    this.filters = { text: mac.toLowerCase(), presence: 'all', network: '', showHidden: Boolean(client && client.hidden) || this.filters.showHidden };
+    // Search fetches /clients itself, so it can know a hidden client this
+    // table has not loaded yet; trust its flag as well as our own data.
+    const showHidden = Boolean(hidden || (client && client.hidden) || this.filters.showHidden);
+    this.filters = { text: mac.toLowerCase(), presence: 'all', network: '', showHidden };
     byId('search').value = mac;
     byId('presence').value = 'all';
     byId('network').value = '';

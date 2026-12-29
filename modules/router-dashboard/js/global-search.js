@@ -73,7 +73,8 @@
         keywords: [client.mac, client.leaseHostname, client.vendor, client.network, client.device, ...addresses],
         page: 'clients',
         widget: 'clients-table',
-        focus: client.mac
+        // The flag travels with the result: the table may not have this client yet.
+        focus: { mac: client.mac, hidden: Boolean(client.hidden) }
       });
     });
 

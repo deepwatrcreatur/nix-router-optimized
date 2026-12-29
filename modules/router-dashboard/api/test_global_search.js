@@ -6,7 +6,7 @@ const { buildItems, searchItems, scoreItem } = require('../js/global-search.js')
 const data = {
   clients: [
     { mac: '00:11:32:00:00:42', name: 'nas', leaseHostname: 'nas', ipv4: ['10.0.10.100'], ipv6: ['2001:db8::42'], vendor: 'Synology Incorporated', network: 'lan', device: 'eth2' },
-    { mac: 'ea:04:15:96:28:73', name: null, ipv4: ['10.0.10.101'], vendor: 'Private (randomised MAC)', network: 'lan' }
+    { mac: 'ea:04:15:96:28:73', name: null, ipv4: ['10.0.10.101'], vendor: 'Private (randomised MAC)', network: 'lan', hidden: true }
   ],
   interfaces: [{ device: 'eth1', label: 'WAN', role: 'wan' }, { device: 'eth2', label: 'LAN', role: 'lan' }],
   inventory: {
@@ -37,7 +37,7 @@ test('a client without a name is labelled by its MAC and jumps to its row', () =
   assert.equal(clients.items[0].detail, '10.0.10.101 · Private (randomised MAC)');
   assert.deepEqual(
     { page: clients.items[0].page, widget: clients.items[0].widget, focus: clients.items[0].focus },
-    { page: 'clients', widget: 'clients-table', focus: 'ea:04:15:96:28:73' }
+    { page: 'clients', widget: 'clients-table', focus: { mac: 'ea:04:15:96:28:73', hidden: true } }
   );
 });
 
