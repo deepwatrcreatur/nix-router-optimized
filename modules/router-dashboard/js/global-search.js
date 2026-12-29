@@ -236,7 +236,8 @@
         this.items = buildItems(data);
         this.loadedAt = Date.now();
         this.loading = null;
-        this.render();
+        // Blurred while loading: keep the results cached, the panel closed.
+        if (document.activeElement === this.input) this.render();
       });
       return this.loading;
     }
