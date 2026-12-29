@@ -217,6 +217,23 @@ mkRouterTest {
             timeout=30,
         )
 
+    with subtest("the heartbeat refreshes conntrack-last-sync only while the peer replicates"):
+        sync_file = "/run/router-ha/conntrack-last-sync"
+        # conntrackd-resync also writes the file; let its last request pass.
+        for r in [router1, router2]:
+            r.wait_until_succeeds("systemctl show -p ActiveState conntrackd-resync.service | grep -qx ActiveState=inactive", timeout=120)
+        for r in [router1, router2]:
+            r.succeed(f"echo 1 > {sync_file}")
+            r.wait_until_succeeds(f"systemctl start conntrackd-sync-heartbeat.service && test $(cat {sync_file}) -gt 1", timeout=30)
+        router2.succeed("systemctl stop conntrackd.service")
+        # The first run may still count packets from before the stop.
+        router1.succeed("systemctl start conntrackd-sync-heartbeat.service")
+        router1.succeed(f"echo 1 > {sync_file}")
+        router1.succeed("systemctl start conntrackd-sync-heartbeat.service")
+        router1.succeed(f"grep -qx 1 {sync_file}")
+        router2.succeed("systemctl start conntrackd.service")
+        router1.wait_until_succeeds(f"systemctl start conntrackd-sync-heartbeat.service && test $(cat {sync_file}) -gt 1", timeout=60)
+
     with subtest("a restarted BACKUP gets the offloaded flow by bulk resync"):
         # GOTCHA: a bulk resync copies router1's kernel table, offload bits
         # included (docs/router-ha-pair-guide.md#connection-state-sync).
