@@ -181,6 +181,14 @@ class InventoryWidget extends BaseWidget {
     }
   }
 
+  /** Global search: filter the inventory to one host or subnet. */
+  focusSearchResult(text) {
+    const input = this.container?.querySelector(`#${this.id}-filter`);
+    if (input) input.value = text;
+    this.filter = String(text).trim().toLowerCase();
+    this.renderActiveView();
+  }
+
   renderActiveView() {
     const filterBar = this.container?.querySelector(`#${this.id}-status-filters`);
     if (filterBar) {

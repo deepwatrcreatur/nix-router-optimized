@@ -1,4 +1,4 @@
-# Router dashboard: health strip, Clients page, activity feed, history charts, network map and networkd leases
+# Router dashboard: health, clients, activity, charts, network map, leases and search
 
 `services.router-dashboard` serves a local web console. This page covers the
 two surfaces meant for a quick look: the health strip at the top of
@@ -266,6 +266,30 @@ widget's provider is `networkd`, with one section per interface.
 networkd's leases come last, after Technitium and Kea, and not at all when
 the inventory declares a Kea scope, the same rule the DHCP widget follows.
 
+## Global search
+
+Ctrl+K (Cmd+K on macOS) focuses the search box in the top bar. Results
+come up as you type, grouped by kind:
+
+| Group | Matches on | Enter goes to |
+|---|---|---|
+| Clients | name, lease hostname, MAC, IPv4/IPv6, vendor, network | the Clients page, filtered to that client's row |
+| Interfaces | device, label, role (dashboard and inventory interfaces) | the interface's widget on Network |
+| Services | name, systemd unit, status | the Services widget |
+| Inventory | host label, hostname, IP, MAC; subnet label, CIDR, gateway | the Inventory page, filtered to that entry |
+| Recent events | the last 24h of the activity feed | the Activity widget |
+| Widgets | widget title | that widget, on its page |
+
+Every word typed must match. A label that starts with the query ranks
+above one that only contains it, and that above a match in other fields.
+Each group shows at most six results. Arrow keys move through the results,
+Enter or a click opens one, and Escape clears the box.
+
+The search runs in the browser over `/api/clients`, `/api/services/status`,
+`/api/inventory` and `/api/events`. They are fetched when the box gains
+focus, at most every 30 seconds. A source that is unavailable, such as
+inventory when it is not exported, just adds no results.
+
 ## Checks
 
 - `router-dashboard-health-clients-unit-tests`: state rules, the client
@@ -298,6 +322,10 @@ the inventory declares a Kea scope, the same rule the DHCP widget follows.
   server, and loops, unknown nodes or a missing observer fail the build.
 - `router-dashboard-health-clients-eval`: the environment, state directory
   and static assets the page needs.
+- `router-dashboard-global-search-unit-tests`: matching, ranking, grouping
+  and the jump target of every result kind, with Node.
+- `router-dashboard-global-search-eval`: script order and the widgets' jump
+  hooks.
 - `vm-router-dashboard-health`: a router VM with Prometheus and a DHCP
   client. It checks the summary and the client list with real data, then
   turns the state amber (stopped unit) and red (gateway gone). On the

@@ -271,6 +271,40 @@ in
     })
   ];
 
+  router-dashboard-global-search-unit-tests = pkgs.runCommand "router-dashboard-global-search-unit-tests" {
+    nativeBuildInputs = [ pkgs.nodejs ];
+  } ''
+    mkdir js api
+    cp ${self}/modules/router-dashboard/js/global-search.js js/
+    cp ${self}/modules/router-dashboard/api/test_global_search.js api/
+    cd api
+    node --test test_global_search.js
+    touch $out
+  '';
+
+  router-dashboard-global-search-eval = eval.mkNixosEvalCheck "router-dashboard-global-search" [
+    self.nixosModules.router-networking
+    self.nixosModules.router-dashboard
+    baseRouter
+    {
+      assertions = [
+        {
+          # global-search.js defines window.GlobalSearch, which main.js uses.
+          assertion = lib.hasInfix ''<script src="/js/global-search.js"></script>
+  <script src="/js/main.js"></script>'' dashboardIndex
+            && lib.hasInfix "new GlobalSearch(" dashboardMain
+            && !(lib.hasInfix "applySearch(" dashboardMain);
+          message = "index.html must load global-search.js before main.js, and main.js must use it in place of the old widget-text search.";
+        }
+        {
+          assertion = lib.hasInfix "focusSearchResult(mac)" (builtins.readFile ../modules/router-dashboard/js/widgets/clients-widget.js)
+            && lib.hasInfix "focusSearchResult(text)" (builtins.readFile ../modules/router-dashboard/js/widgets/inventory-widget.js);
+          message = "Search results jump to a client row and an inventory entry through focusSearchResult().";
+        }
+      ];
+    }
+  ];
+
   router-dashboard-health-no-prometheus-eval = eval.mkNixosEvalCheck "router-dashboard-health-no-prometheus" [
     self.nixosModules.router-networking
     self.nixosModules.router-dashboard
