@@ -197,6 +197,13 @@ class InventoryWidget extends BaseWidget {
     const input = this.container?.querySelector(`#${this.id}-filter`);
     if (input) input.value = text;
     this.filter = String(text).trim().toLowerCase();
+    if (view === 'interfaces') {
+      // A substring filter also keeps eth0.100 for "eth0"; select the exact
+      // match so an earlier selection cannot stay in the detail pane.
+      const exact = (this.inventory?.interfaces || []).find(iface =>
+        [iface.device, iface.name].some(v => String(v || '').toLowerCase() === this.filter));
+      this.selectedInterfaceId = exact?.id ?? null;
+    }
     this.renderActiveView();
   }
 
