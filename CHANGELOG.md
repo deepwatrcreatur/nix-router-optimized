@@ -88,6 +88,10 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ### Fixed
 
+- `conntrackd-sync-heartbeat` now reads conntrackd's received-packet count. It
+  looked for `packets recv` where conntrackd prints `Pckts recv`, so
+  `RouterHaConntrackSyncStale` fired on every healthy pair. The
+  `vm-router-ha-conntrack-sync` check now covers it.
 - `technitium-sync-static-hosts` prunes stale records before adding the
   configured ones. A name that changed type between rebuilds (a retired
   host's `A` record turned into another host's alias, or back) failed the

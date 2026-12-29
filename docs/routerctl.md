@@ -112,7 +112,8 @@ No output contains the Technitium API token or keepalived's configuration
 - `kea_ha` comes from Kea's `ha-heartbeat` and is unavailable when
   `router-kea.dhcp4.ha` is off.
 - `conntrack` reports `conntrackd -s cache` / `-s network` counts and the age
-  since the last resync (`/run/router-ha/conntrack-last-sync`).
+  since the last confirmed sync (`/run/router-ha/conntrack-last-sync`, which
+  `conntrackd-sync-heartbeat` refreshes while packets arrive from the peer).
 
 ### `routerctl ha --pair --json`
 

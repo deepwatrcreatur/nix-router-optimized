@@ -2314,9 +2314,11 @@ in
           set -u
           pkt_file=${escapeShellArg "${runtimeDir}/conntrack-pkt-count"}
           sync_file=${escapeShellArg "${runtimeDir}/conntrack-last-sync"}
+          # GOTCHA: the line is "<n> Pckts sent  <m> Pckts recv", so the count is
+          # two fields before the end. No match skips the refresh silently.
           read_recv() {
             ${cts.package}/bin/conntrackd -C ${conntrackdConf} -s network 2>/dev/null \
-              | ${pkgs.gawk}/bin/awk '/packets recv/ { print $NF; exit }'
+              | ${pkgs.gawk}/bin/awk '/Pckts recv/ { print $(NF-2); exit }'
           }
           prev_recv=$(${pkgs.coreutils}/bin/cat "$pkt_file" 2>/dev/null || echo 0)
           cur_recv=$(read_recv || true)
