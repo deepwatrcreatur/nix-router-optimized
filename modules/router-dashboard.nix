@@ -1243,6 +1243,9 @@ in {
           DASHBOARD_CLIENTS_STATE_FILE = clientsSeenStateFile;
           DASHBOARD_CLIENTS_HIDDEN_MACS = builtins.toJSON cfg.clients.hiddenMacAddresses;
           DASHBOARD_TOPOLOGY = builtins.toJSON cfg.topology;
+          # WHY: router-dhcp runs networkd's own DHCP server, whose leases are
+          # only reachable through networkctl (its varlink Describe call).
+          DASHBOARD_NETWORKD_DHCP = if routerDhcpCfg != null && (routerDhcpCfg.enable or false) then "1" else "0";
           # WHY: with router-ha, VRRP transitions come from its structured
           # events (with the reason); keepalived's own lines are the fallback.
           DASHBOARD_HA_EVENTS = if config.services.router-ha.enable or false then "1" else "0";

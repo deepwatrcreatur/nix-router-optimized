@@ -422,6 +422,7 @@ let
   vm-router-apply = vmRouterApplyCheck;
   vm-router-hw-sensors = vmHwSensorsCheck;
   vm-router-dashboard-health = import ./vm/router-dashboard-health.nix { inherit self lib pkgs; };
+  vm-router-dashboard-networkd-leases = import ./vm/router-dashboard-networkd-leases.nix { inherit self lib pkgs; };
   vm-router-security-hardened = vmSecurityHardenedCheck;
   vm-router-ha-wan-health = vmHaWanHealthCheck;
   vm-router-technitium-zone-ha = vmTechnitiumZoneHaCheck;

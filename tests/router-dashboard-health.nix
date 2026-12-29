@@ -28,9 +28,11 @@ in
     cp ${self}/modules/router-dashboard/api/test_charts.py test_charts.py
     cp ${self}/modules/router-dashboard/api/test_topology.py test_topology.py
     python3 test_topology.py -v
+    cp ${self}/modules/router-dashboard/api/test_networkd_leases.py test_networkd_leases.py
     python3 test_health_clients.py -v
     python3 test_events.py -v
     python3 test_charts.py -v
+    python3 test_networkd_leases.py -v
     touch $out
   '';
 
@@ -106,7 +108,8 @@ in
     ({ config, ... }: {
       assertions = [
         {
-          assertion = (envOf config).DASHBOARD_HA_EVENTS == "0";
+          assertion = (envOf config).DASHBOARD_HA_EVENTS == "0"
+            && (envOf config).DASHBOARD_NETWORKD_DHCP == "0";
           message = "Without router-ha the activity feed should fall back to keepalived's own lines.";
         }
         {
@@ -241,6 +244,29 @@ in
       assertions = [{
         assertion = builtins.fromJSON (envOf config).DASHBOARD_WAN_DEVICES == [ "ppp0" ];
         message = "Role-wan dashboard interfaces should replace the router-networking WANs, got ${(envOf config).DASHBOARD_WAN_DEVICES}.";
+      }];
+    })
+  ];
+
+  router-dashboard-networkd-dhcp-eval = eval.mkNixosEvalCheck "router-dashboard-networkd-dhcp" [
+    self.nixosModules.router-networking
+    self.nixosModules.router-dhcp
+    self.nixosModules.router-dashboard
+    baseRouter
+    {
+      services.router-networking.routedInterfaces.lan = {
+        device = "eth1";
+        ipv4Address = "10.0.10.1/24";
+      };
+      services.router-dhcp = {
+        enable = true;
+        interfaces.lan.enable = true;
+      };
+    }
+    ({ config, ... }: {
+      assertions = [{
+        assertion = (envOf config).DASHBOARD_NETWORKD_DHCP == "1";
+        message = "With router-dhcp the dashboard must read networkd's DHCP-server leases.";
       }];
     })
   ];
