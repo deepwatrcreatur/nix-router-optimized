@@ -1,4 +1,4 @@
-# Router dashboard: health, clients, activity, charts, network map, leases and search
+# Router dashboard: health, clients, activity, charts, network map, leases, search and top talkers
 
 `services.router-dashboard` serves a local web console. This page covers the
 two surfaces meant for a quick look: the health strip at the top of
@@ -293,6 +293,74 @@ The search runs in the browser over `/api/clients`, `/api/services/status`,
 focus, at most every 30 seconds. A source that is unavailable, such as
 inventory when it is not exported, just adds no results.
 
+## Top talkers
+
+The Top talkers card on the Clients page ranks LAN hosts by the bytes they
+sent and received over the last 24 hours. It is off by default:
+
+```nix
+services.router-dashboard.topTalkers = {
+  enable = true;
+  # interfaces = [ "br-lan" ];  # default: every non-WAN routed interface
+  # maxHosts = 512;             # per direction
+};
+```
+
+### How hosts are counted
+
+`router-dashboard-accounting.service` loads an nftables table,
+`netdev router-accounting`, with an ingress and an egress chain on each
+LAN interface. A packet entering from the LAN adds to its source MAC's
+upload count; a packet leaving to the LAN adds to its destination MAC's
+download count. The counts live in two dynamic sets (`up` and `down`)
+whose elements carry a counter and expire after two idle hours.
+
+- **Why netdev hooks.** They run before the flowtable fast path, and on
+  egress the fast path still transmits through the device. A counter in the
+  forward chain would only see the first packets of an offloaded flow.
+  `vm-router-dashboard-top-talkers` checks that an offloaded iperf3 flow is
+  counted in full.
+- **What is left out.** Multicast and broadcast frames, and anything that
+  is not IPv4 or IPv6 (ARP, for one), are skipped. Traffic to or from the
+  router itself (DNS, the dashboard, SSH) goes to the `router_rx` and
+  `router_tx` counters, not to a host.
+- **By MAC, on the LAN side.** A host behind another router or a NAT counts
+  as that router. A host on two LAN interfaces is one host.
+- **Bounded.** Each set holds at most `maxHosts` hosts. Traffic of a host
+  that finds the set full is added to `unattributed_up` or
+  `unattributed_down`, and the card shows the total as "unattributed".
+  Nothing is exported to Prometheus, so the accounting adds no series.
+- **Cost.** One set lookup and update per packet on the LAN interfaces,
+  in both directions, including packets the flowtable offloads. That is
+  extra work in the fast path; on a router that is CPU-bound at line rate,
+  measure before turning it on.
+
+### From counters to 24 hours
+
+The dashboard reads the table every 60 s (`nft -j list table`; it already
+holds `CAP_NET_ADMIN`) and adds the growth of each counter to hourly totals
+in `/var/lib/router-dashboard/top-talkers.json`, which it writes every
+5 minutes. Hours older than 24 are dropped. The file therefore holds at
+most 25 hourly buckets of `maxHosts` hosts.
+
+- The first read after the state file is created is a baseline: the
+  counters hold traffic from an unknown span, so it is not ranked. The card
+  says "since HH:MM" until 24 hours have been covered.
+- A counter lower than at the previous read restarted, and all of it is
+  new. That happens when the table is reloaded, or when a host's element
+  expired and came back.
+- Traffic while the dashboard is stopped is counted at its next read, in
+  the hour of that read, as long as the table was not reloaded meanwhile.
+
+`nftables.service` reloads flush the whole ruleset when it is managed by
+`networking.nftables.ruleset` (router-firewall does). The accounting unit
+is `PartOf` and `ReloadPropagatedFrom` nftables, so it loads the table
+again; counts restart from zero, and the 24h totals carry on.
+
+`/api/top-talkers?limit=10&hours=24` takes `limit` 1–100 and `hours`
+1–24. Hosts are named from the Clients data (hostname, first IPv4 and
+network).
+
 ## Checks
 
 - `router-dashboard-health-clients-unit-tests`: state rules, the client
@@ -323,6 +391,17 @@ inventory when it is not exported, just adds no results.
 - `router-dashboard-topology-eval` and
   `router-dashboard-topology-invalid-eval`: the declaration reaches the
   server, and loops, unknown nodes or a missing observer fail the build.
+- `router-dashboard-top-talkers-unit-tests`: the nft JSON parser, counter
+  restarts and expiry, the baseline, hourly buckets, the state file and the
+  ranking.
+- `router-dashboard-top-talkers-eval`, `-interfaces-eval` and `-off-eval`:
+  the LAN interfaces (never the WAN), the nftables reload link, the
+  environment and the card; nothing is loaded while the option is off.
+- `vm-router-dashboard-top-talkers`: a LAN client sends 40 MB and receives
+  60 MB through the router's flowtable to an iperf3 peer on the WAN. The
+  flow is seen offloaded, the client's MAC is counted for all of it, pings
+  from the router are not, and the API ranks the client first. A reload of
+  nftables brings the table back and the totals keep growing.
 - `router-dashboard-health-clients-eval`: the environment, state directory
   and static assets the page needs.
 - `router-dashboard-global-search-unit-tests`: matching, ranking, grouping

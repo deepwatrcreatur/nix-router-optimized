@@ -49,6 +49,8 @@ let
     in
     !(all (ends (length topologyNames)) topologyNames);
   clientsSeenStateFile = "/var/lib/router-dashboard/clients-seen.json";
+  topTalkersStateFile = "/var/lib/router-dashboard/top-talkers.json";
+  topTalkersTable = "router-accounting";
   # The health summary queries the local Prometheus when this host runs one.
   prometheusCfg = config.services.prometheus;
   derivedPrometheusUrl =
@@ -645,6 +647,71 @@ let
     else map (iface: iface.device) wanInterfaceEntries
   );
 
+  # WHY: docs/router-dashboard.md#top-talkers. Hosts are counted on the
+  # LAN side, by MAC, at netdev ingress/egress: those hooks run before the
+  # flowtable fast path, which a forward-chain counter would miss.
+  topTalkersCfg = cfg.topTalkers;
+  topTalkersInterfaces =
+    if topTalkersCfg.interfaces != [ ] then topTalkersCfg.interfaces
+    else unique (map (iface: iface.device) (filter (iface: iface.role != "wan") routedInterfaceEntries));
+  topTalkersRuleset = pkgs.writeText "router-dashboard-accounting.nft" ''
+    table netdev ${topTalkersTable} {
+      set up { type ether_addr; size ${toString topTalkersCfg.maxHosts}; flags dynamic,timeout; timeout 2h; counter; }
+      set down { type ether_addr; size ${toString topTalkersCfg.maxHosts}; flags dynamic,timeout; timeout 2h; counter; }
+      counter unattributed_up { }
+      counter unattributed_down { }
+      counter router_rx { }
+      counter router_tx { }
+      chain lan_ingress {
+        type filter hook ingress devices = { @DEVICES@ } priority -500; policy accept;
+        meta protocol != { ip, ip6 } return
+        ether saddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 return
+        fib daddr type local counter name "router_rx" return
+        update @up { ether saddr } return
+        counter name "unattributed_up"
+      }
+      chain lan_egress {
+        type filter hook egress devices = { @DEVICES@ } priority -500; policy accept;
+        meta protocol != { ip, ip6 } return
+        ether daddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 return
+        fib saddr type local counter name "router_tx" return
+        update @down { ether daddr } return
+        counter name "unattributed_down"
+      }
+    }
+  '';
+  topTalkersScript = pkgs.writeShellApplication {
+    name = "router-dashboard-accounting";
+    runtimeInputs = [ pkgs.nftables pkgs.coreutils pkgs.gnused ];
+    text = ''
+      # ACCOUNTING_INTERFACES comes from the unit: names never hold spaces.
+      read -ra configured <<<"''${ACCOUNTING_INTERFACES:-}"
+      present=()
+      for iface in "''${configured[@]}"; do
+        if [ -e "/sys/class/net/$iface" ]; then
+          present+=("$iface")
+        else
+          echo "router-dashboard-accounting: skipping missing interface $iface" >&2
+        fi
+      done
+
+      transaction="$(mktemp)"
+      trap 'rm -f "$transaction"' EXIT
+      # GOTCHA: "add" then "delete" makes the delete safe when the table is
+      # absent; the whole file is one transaction, so there is no window
+      # without accounting on a re-run (counters do restart from zero).
+      printf '%s\n' 'add table netdev ${topTalkersTable}' 'delete table netdev ${topTalkersTable}' >"$transaction"
+      if [ "''${#present[@]}" -eq 0 ]; then
+        echo "router-dashboard-accounting: no LAN interface is present; accounting off" >&2
+      else
+        devices="$(printf '"%s", ' "''${present[@]}")"
+        devices="''${devices%, }"
+        sed "s|@DEVICES@|$devices|" ${topTalkersRuleset} >>"$transaction"
+      fi
+      nft -f "$transaction"
+    '';
+  };
+
   normalizeRole = role:
     if role == "management" then
       "mgmt"
@@ -804,6 +871,7 @@ let
         }) cfg.wakeOnLan.devices)},
         topology: ${builtins.toJSON (cfg.topology.nodes != { })},
         nat64Enabled: ${builtins.toJSON (config.services.router-nat64.enable or false)},
+        topTalkersEnabled: ${builtins.toJSON cfg.topTalkers.enable},
         refreshInterval: ${toString cfg.refreshInterval},
         theme: ${builtins.toJSON cfg.theme}
       };
@@ -1177,6 +1245,35 @@ in {
       };
     };
 
+    topTalkers = {
+      enable = mkEnableOption ''
+        per-host traffic accounting for the Top Talkers card. Every packet on
+        the LAN interfaces takes one extra nftables set lookup, which also
+        runs for flows the flowtable fast path offloads'';
+
+      interfaces = mkOption {
+        type = types.listOf (types.strMatching "[A-Za-z0-9_.:@-]+");
+        default = [ ];
+        example = [ "br-lan" "vlan20" ];
+        description = ''
+          LAN-side interfaces to count hosts on. Empty means every
+          `services.router-networking.routedInterfaces` device that is not a
+          WAN. Hosts are counted by MAC address as seen on these interfaces,
+          so a host behind another router counts as that router.
+        '';
+      };
+
+      maxHosts = mkOption {
+        type = types.ints.between 16 65536;
+        default = 512;
+        description = ''
+          Most hosts counted per direction. Traffic of hosts beyond this, and
+          of hosts idle for over two hours that come back while the table is
+          full, is counted as unattributed rather than per host.
+        '';
+      };
+    };
+
     cloudflareTokenFile = mkOption {
       type = types.nullOr types.str;
       default =
@@ -1198,6 +1295,26 @@ in {
       };
 
       users.groups.router-dashboard = { };
+
+      systemd.services.router-dashboard-accounting = mkIf topTalkersCfg.enable {
+        description = "Per-host LAN traffic accounting for the router dashboard";
+        # WHY: like router-firewall-flowtable, attach after the interfaces
+        # exist; a netdev chain naming a missing device fails to load.
+        after = [ "network-online.target" "nftables.service" ];
+        wants = [ "network-online.target" ];
+        wantedBy = [ "multi-user.target" ];
+        # GOTCHA: nftables reload/restart flushes the whole ruleset, this
+        # table included; follow it so the table comes back.
+        partOf = [ "nftables.service" ];
+        unitConfig.ReloadPropagatedFrom = [ "nftables.service" ];
+        environment.ACCOUNTING_INTERFACES = concatStringsSep " " topTalkersInterfaces;
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = getExe topTalkersScript;
+          ExecReload = getExe topTalkersScript;
+        };
+      };
 
       # Router dashboard service
       systemd.services.router-dashboard = {
@@ -1246,6 +1363,9 @@ in {
           # WHY: router-dhcp runs networkd's own DHCP server, whose leases are
           # only reachable through networkctl (its varlink Describe call).
           DASHBOARD_NETWORKD_DHCP = if routerDhcpCfg != null && (routerDhcpCfg.enable or false) then "1" else "0";
+          DASHBOARD_TOP_TALKERS = if topTalkersCfg.enable then "1" else "0";
+          DASHBOARD_TOP_TALKERS_TABLE = topTalkersTable;
+          DASHBOARD_TOP_TALKERS_STATE_FILE = topTalkersStateFile;
           # WHY: with router-ha, VRRP transitions come from its structured
           # events (with the reason); keepalived's own lines are the fallback.
           DASHBOARD_HA_EVENTS = if config.services.router-ha.enable or false then "1" else "0";

@@ -3948,3 +3948,101 @@ a.health-item:focus-visible {
 .clients-table tr.is-search-match td {
   background: var(--panel-glow-strong);
 }
+
+/* Top talkers: LAN hosts ranked by bytes over 24h. */
+.top-talkers-window {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.top-talkers-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  max-height: calc(100% - 2em);
+}
+
+.top-talkers-item {
+  display: grid;
+  grid-template-columns: 1.6em 1fr auto;
+  column-gap: 10px;
+  row-gap: 4px;
+  align-items: center;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.top-talkers-rank {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  text-align: right;
+}
+
+.top-talkers-host {
+  min-width: 0;
+}
+
+.top-talkers-name {
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.top-talkers-sub {
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Its own grid row under host and bytes, so every bar has the same scale. */
+.top-talkers-bar {
+  grid-column: 2 / -1;
+  display: flex;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 2px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.top-talkers-bar-down { background: var(--chart-rx); }
+.top-talkers-bar-up { background: var(--chart-tx); }
+
+.top-talkers-bytes {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.top-talkers-total {
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.top-talkers-split {
+  display: flex;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.top-talkers-down { color: var(--chart-rx); }
+.top-talkers-up { color: var(--chart-tx); }
+
+.top-talkers-footer {
+  padding: 6px 14px;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.top-talkers-empty {
+  padding: 16px;
+  color: var(--text-muted);
+  text-align: center;
+}
