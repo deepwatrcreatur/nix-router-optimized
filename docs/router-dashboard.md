@@ -1,4 +1,4 @@
-# Router dashboard: health strip, Clients page, activity feed and history charts
+# Router dashboard: health strip, Clients page, activity feed, history charts and network map
 
 `services.router-dashboard` serves a local web console. This page covers the
 two surfaces meant for a quick look: the health strip at the top of
@@ -173,6 +173,76 @@ Without it, those charts say what to enable. The live Gateway Health widget
 does not need it: the dashboard pings its targets itself, but keeps no
 history.
 
+## Network map
+
+The Network page can draw the physical network: which device hangs from
+which switch port, and what is up right now. It appears once
+`services.router-dashboard.topology.nodes` is set. The wiring is declared,
+not discovered; only the state is live.
+
+```nix
+services.router-dashboard.topology = {
+  observer = "router"; # the node that is this machine
+  nodes = {
+    internet = { kind = "internet"; address = "1.1.1.1"; };
+    wan-switch = { kind = "switch"; managed = false; uplink.node = "internet"; };
+    router = {
+      kind = "router";
+      uplink = { node = "wan-switch"; ownPort.name = "eth0"; };
+    };
+    core = {
+      kind = "switch";
+      address = "10.0.10.2";
+      uplink = { node = "router"; parentPort.name = "eth1"; };
+    };
+    nas = {
+      kind = "storage";
+      address = "10.0.10.20";
+      uplink = { node = "core"; parentPort = { name = "gi7"; ifIndex = 7; }; };
+    };
+  };
+};
+```
+
+Each node has one `uplink`, the cable towards the internet. Cables beside
+those, such as a second WAN leg, go in `extraLinks`. `confirmed = false`
+marks a guess, which the map shows with a `?`.
+
+Every 15 seconds the dashboard gathers:
+
+| Signal | Source |
+|---|---|
+| Device answers | two pings to `address`, or an ARP entry the kernel just confirmed |
+| Switch port has link | `ifOperStatus` in Prometheus, by `instance` = the switch's `address` and `ifIndex` |
+| Router port has link | the kernel's carrier for the observer's port named `name` |
+
+Set `macAddress` on a DHCP device to have it found at whatever IPv4
+address it holds now; its details then show both addresses.
+
+Port states are as old as the last SNMP scrape. They need the SNMP exporter's
+`if_mib` module, scraped with the switch address as `instance`; without it
+the map uses pings alone and says so.
+
+| State | Meaning |
+|---|---|
+| up | it answers, or something behind it does |
+| down | its cable has no link, or it missed two checks in a row |
+| cut off | a failed device sits between it and the router |
+| unknown | nothing to judge it by |
+
+An unmanaged switch has no address, so it is judged by its cable and by
+what is behind it. One answering device behind it proves it works. It
+counts as down when its cable has no link, or when at least two devices
+behind it are all silent. With a single silent device behind it, the device
+itself is as likely to be off, so the switch stays unknown.
+
+Limits: a cable moved to another port shows as the old port losing link until
+the declaration is edited. A device that sleeps shows as down. "Since" times
+start again when the dashboard restarts.
+
+`/api/topology` returns the last sample and takes no parameters. A request
+never triggers a probe.
+
 ## Checks
 
 - `router-dashboard-health-clients-unit-tests`: state rules, the client
@@ -189,11 +259,17 @@ history.
   failures.
 - `router-dashboard-charts-eval`: WAN devices, scrape interval and the
   chart widget reach the page.
+- `router-dashboard-health-clients-unit-tests` also runs `test_topology.py`:
+  the up, down, cut-off and unknown rules, unmanaged switches, the repeat
+  rule for missed pings, and reading ports from Prometheus.
+- `router-dashboard-topology-eval` and
+  `router-dashboard-topology-invalid-eval`: the declaration reaches the
+  server, and loops, unknown nodes or a missing observer fail the build.
 - `router-dashboard-health-clients-eval`: the environment, state directory
   and static assets the page needs.
 - `vm-router-dashboard-health`: a router VM with Prometheus and a DHCP
   client. It checks the summary and the client list with real data, then
   turns the state amber (stopped unit) and red (gateway gone). On the
-  way it reads every chart from Prometheus with a blackbox probe, and
+  way it reads the network map before and after the gateway goes away, and every chart from Prometheus with a blackbox probe, and
   checks the 7d range and the rejected parameters. Last, it fails a unit
   and takes a LAN link down, and both appear in the activity feed.

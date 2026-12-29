@@ -4,6 +4,7 @@ Enhanced Router Dashboard API Server
 Provides REST endpoints for dashboard widgets
 """
 
+import calendar
 import http.server
 import socketserver
 import subprocess
@@ -332,6 +333,250 @@ class ClientsSeenTracker:
 
 
 CLIENTS_SEEN = ClientsSeenTracker(CLIENTS_STATE_FILE)
+
+
+# Network map: the declared wiring, judged from pings, switch ports and what
+# still answers behind each device. docs/router-dashboard.md#network-map
+try:
+    TOPOLOGY = json.loads(os.environ.get('DASHBOARD_TOPOLOGY', '') or '{}')
+except json.JSONDecodeError:
+    TOPOLOGY = {}
+TOPOLOGY_SAMPLE_INTERVAL = 15
+# WHY: one lost ping is not an outage; two samples in a row are.
+TOPOLOGY_FAILURES_FOR_DOWN = 2
+
+
+def topology_links(topology):
+    """Every declared cable: one uplink per node, plus the extra links."""
+    links = []
+    for name, node in topology.get('nodes', {}).items():
+        uplink = node.get('uplink')
+        if uplink:
+            links.append({
+                'a': uplink['node'], 'b': name,
+                'aPort': uplink.get('parentPort') or {}, 'bPort': uplink.get('ownPort') or {},
+                'label': None, 'extra': False,
+            })
+    for link in topology.get('extraLinks', []):
+        links.append({
+            'a': link['a'], 'b': link['b'],
+            'aPort': link.get('aPort') or {}, 'bPort': link.get('bPort') or {},
+            'label': link.get('label'), 'extra': True,
+        })
+    return links
+
+
+def topology_address(node, neighbors, leases=()):
+    """Address to ping: the declared one, or where the node's MAC is seen instead."""
+    declared = node.get('address')
+    mac = format_mac(node.get('macAddress') or '')
+    if not mac:
+        return declared
+    seen = [entry for entry in neighbors
+            if ':' not in entry['address'] and format_mac(entry['hardwareAddress']) == mac
+            and entry['state'] in NEIGHBOR_ONLINE_STATES | NEIGHBOR_IDLE_STATES]
+    if any(entry['address'] == declared for entry in seen):
+        return declared
+    if not seen:
+        # A quiet device drops out of the neighbour table but keeps its lease.
+        return next((lease['address'] for lease in leases
+                     if ':' not in lease['address'] and format_mac(lease.get('hardwareAddress')) == mac), declared)
+    seen.sort(key=lambda entry: entry['state'] not in NEIGHBOR_ONLINE_STATES)
+    return seen[0]['address']
+
+
+def topology_reachable(start, neighbours, without=None):
+    """Nodes connected to start when the node `without` is taken away."""
+    if start is None or start == without:
+        return set()
+    seen = {start}
+    queue = [start]
+    while queue:
+        for other in neighbours.get(queue.pop(), ()):
+            if other != without and other not in seen:
+                seen.add(other)
+                queue.append(other)
+    return seen
+
+
+def evaluate_topology(topology, probes, ports, carriers):
+    """Judge every declared node and link.
+
+    probes:   {node: True | False | None} for nodes with an address
+    ports:    {(switch address, ifIndex): {'up': bool, 'speed': Mb/s or None}}
+    carriers: {interface: bool} for the observer's own interfaces
+    """
+    nodes = topology.get('nodes', {})
+    observer = topology.get('observer')
+    links = topology_links(topology)
+
+    def port_state(node_name, port):
+        if node_name == observer and port.get('name') in carriers:
+            return {'up': carriers[port['name']], 'speed': None}
+        address = nodes.get(node_name, {}).get('address')
+        return ports.get((address, port.get('ifIndex'))) if port.get('ifIndex') is not None else None
+
+    neighbours = {name: set() for name in nodes}
+    for link in links:
+        seen_ports = [state for state in (port_state(link['a'], link['aPort']), port_state(link['b'], link['bPort'])) if state]
+        link['port'] = None if not seen_ports else all(state['up'] for state in seen_ports)
+        link['speed'] = next((state['speed'] for state in seen_ports if state.get('speed')), None)
+        # WHY: a spare cable known to be dead is no second path. A dead uplink
+        # stays in: the device on it is the one to report.
+        if not (link['extra'] and link['port'] is False):
+            neighbours[link['a']].add(link['b'])
+            neighbours[link['b']].add(link['a'])
+
+    alive = {name for name in nodes if probes.get(name) is True}
+    if observer in nodes:
+        alive.add(observer)
+
+    wired = topology_reachable(observer, neighbours) if observer in nodes else set()
+    results = {}
+    for name, node in nodes.items():
+        connected = topology_reachable(observer, neighbours, without=name)
+        # Everything that can only be reached through this node. Devices with no
+        # declared path to the observer at all prove nothing about it.
+        behind = wired - connected - {name} if name in wired and name != observer else set()
+        answering = behind & alive
+        silent = {other for other in behind if probes.get(other) is False}
+        own_ports = [link['port'] for link in links if name in (link['a'], link['b']) and link['port'] is not None]
+        inferred = False
+        if name == observer:
+            state, reason = 'up', 'This router, which draws the map'
+        elif name in alive:
+            state, reason = 'up', 'Answers ping or ARP'
+        elif answering:
+            # INVARIANT: traffic crossing a node proves it forwards, whatever
+            # its management address does.
+            state, inferred = 'up', True
+            reason = f'{len(answering)} device(s) behind it answer'
+            if probes.get(name) is False:
+                reason = f'Its own address is silent, but {reason}'
+        elif own_ports and not any(own_ports):
+            state, inferred = 'down', not node.get('address')
+            reason = 'No link on its cable: powered off or unplugged'
+        elif probes.get(name) is False:
+            state = 'down'
+            reason = 'Does not answer' + (', though its cable has link' if any(own_ports) else '')
+        elif len(silent) >= 2 and not any(own_ports):
+            state, inferred = 'down', True
+            reason = f'All {len(silent)} known devices behind it are silent'
+        elif any(own_ports) and not behind:
+            state, inferred, reason = 'up', True, 'Its cable has link'
+        else:
+            state = 'unknown'
+            reason = 'Nothing behind it answers' if silent else 'Nothing to judge it by yet'
+            if any(own_ports):
+                reason = f'Its cable has link. {reason}'
+        results[name] = {'state': state, 'reason': reason, 'inferred': inferred}
+
+    # A silent node that is only reachable through a down node is cut off, not
+    # broken itself; the map should point at the first failure.
+    # INVARIANT: judged against the states above, never against 'unreachable'.
+    down = {name for name, result in results.items() if result['state'] == 'down'}
+    if observer in nodes:
+        for name, result in results.items():
+            if result['state'] not in ('down', 'unknown') or name == observer or name not in wired:
+                continue
+            blockers = sorted(other for other in down - {name}
+                              if name not in topology_reachable(observer, neighbours, without=other))
+            if blockers:
+                # The blocker nearest the observer still sees the others behind it.
+                first = next((b for b in blockers
+                              if all(b in topology_reachable(observer, neighbours, without=o) for o in blockers if o != b)),
+                             blockers[0])
+                result['next'] = ('unreachable', f'Cut off by {nodes[first].get("label") or first}')
+        for result in results.values():
+            if 'next' in result:
+                result['state'], result['reason'] = result.pop('next')
+
+    for link in links:
+        ends = {results[link['a']]['state'], results[link['b']]['state']}
+        if link['port'] is False or 'down' in ends:
+            link['state'] = 'down'
+        elif ends == {'up'} and (link['port'] or not link['extra']):
+            link['state'] = 'up'
+        elif link['port']:
+            link['state'] = 'up'
+        else:
+            # An extra link carries no proof of its own without a port to read.
+            link['state'] = 'unknown'
+    return results, links
+
+
+class TopologyMonitor:
+    """Latest judged map, refreshed in the background and shared by all pages."""
+
+    def __init__(self, topology):
+        self.topology = topology
+        self.lock = threading.Lock()
+        self.failures = {}
+        self.since = {}
+        self.snapshot_data = None
+
+    def debounce(self, answers):
+        """Turn raw ping answers into True/False, or None until a failure repeats."""
+        probes = {}
+        for name, answered in answers.items():
+            self.failures[name] = 0 if answered else self.failures.get(name, 0) + 1
+            if answered:
+                probes[name] = True
+            elif self.failures[name] >= TOPOLOGY_FAILURES_FOR_DOWN:
+                probes[name] = False
+            else:
+                # Keep the previous verdict for the first miss.
+                probes[name] = True if name in self.since and self.since[name][2] else None
+        return probes
+
+    def update(self, answers, ports, carriers, ports_available, now=None, addresses=None):
+        now = int(now if now is not None else time.time())
+        probes = self.debounce(answers)
+        results, links = evaluate_topology(self.topology, probes, ports, carriers)
+        nodes = []
+        for name, node in self.topology.get('nodes', {}).items():
+            result = results[name]
+            previous = self.since.get(name)
+            since = previous[1] if previous and previous[0] == result['state'] else now
+            self.since[name] = (result['state'], since, probes.get(name) is True)
+            nodes.append({
+                'id': name,
+                'label': node.get('label') or name,
+                'kind': node.get('kind') or 'device',
+                'address': node.get('address'),
+                # Set when the device was looked for at another address.
+                'currentAddress': (addresses or {}).get(name, node.get('address')),
+                'managed': node.get('managed', True),
+                'confirmed': node.get('confirmed', True),
+                'note': node.get('note'),
+                'parent': (node.get('uplink') or {}).get('node'),
+                'since': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(since)),
+                **result,
+            })
+        data = {
+            'available': True,
+            'generatedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now)),
+            'observer': self.topology.get('observer'),
+            'portsAvailable': ports_available,
+            'nodes': nodes,
+            'links': [{
+                'from': link['a'], 'to': link['b'], 'state': link['state'],
+                'fromPort': link['aPort'].get('name'), 'toPort': link['bPort'].get('name'),
+                'label': link['label'], 'extra': link['extra'], 'speedMbps': link['speed'],
+            } for link in links],
+            'summary': {state: len([n for n in nodes if n['state'] == state])
+                        for state in ('up', 'down', 'unreachable', 'unknown')},
+        }
+        with self.lock:
+            self.snapshot_data = data
+        return data
+
+    def snapshot(self):
+        with self.lock:
+            return self.snapshot_data
+
+
+TOPOLOGY_MONITOR = TopologyMonitor(TOPOLOGY)
 
 
 # Activity feed (/api/events): typed events from a narrow allowlist of journal sources.
@@ -757,6 +1002,8 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             self.handle_events(query)
         elif path == '/api/charts':
             self.handle_charts(query)
+        elif path == '/api/topology':
+            self.handle_topology()
         elif path == '/api/inventory':
             self.handle_inventory()
         elif path == '/api/fail2ban/status':
@@ -1979,22 +2226,24 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
         targets = [{'name': 'Gateway', 'host': self.get_default_gateway()}] + GATEWAY_HEALTH_TARGETS
         targets = [target for target in targets if target['host']]
 
-        # Find ping binary - prefer setuid wrapper on NixOS
-        ping_cmd = 'ping'
-        for path in ['/run/wrappers/bin/ping', '/usr/bin/ping', 'ping']:
-            try:
-                test = subprocess.run([path, '-c', '1', '-W', '1', '127.0.0.1'],
-                                     capture_output=True, timeout=3)
-                if test.returncode == 0:
-                    ping_cmd = path
-                    break
-            except OSError:
-                continue
+        ping_cmd = self.find_ping()
 
         # WHY: each probe takes ~2 s; probing in turn made the health summary
         # wait for every target. Results keep the configured order.
         with ThreadPoolExecutor(max_workers=max(1, min(len(targets), 8))) as pool:
             return list(pool.map(lambda target: self.probe_gateway_target(ping_cmd, target), targets))
+
+    def find_ping(self):
+        """Ping binary: the setuid wrapper on NixOS when it works."""
+        for path in ['/run/wrappers/bin/ping', '/usr/bin/ping', 'ping']:
+            try:
+                test = subprocess.run([path, '-c', '1', '-W', '1', '127.0.0.1'],
+                                     capture_output=True, timeout=3)
+                if test.returncode == 0:
+                    return path
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+        return 'ping'
 
     def probe_gateway_target(self, ping_cmd, target):
         try:
@@ -2679,6 +2928,89 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             })
         except Exception as e:
             self.send_error_json(500, str(e))
+
+    def handle_topology(self):
+        """The network map as last sampled; the request itself probes nothing."""
+        if not TOPOLOGY.get('nodes'):
+            self.send_json({'available': False, 'message': 'No network map is declared', 'nodes': [], 'links': []})
+            return
+        data = TOPOLOGY_MONITOR.snapshot()
+        if data is None:
+            self.send_json({'available': False, 'message': 'First check still running', 'nodes': [], 'links': []})
+            return
+        # WHY: a stuck sampler must not leave an old map looking live.
+        age = time.time() - calendar.timegm(time.strptime(data['generatedAt'], '%Y-%m-%dT%H:%M:%SZ'))
+        self.send_json({**data, 'stale': age > 4 * TOPOLOGY_SAMPLE_INTERVAL + 30})
+
+    def ping_once(self, ping_cmd, address):
+        try:
+            return subprocess.run([ping_cmd, '-n', '-q', '-c', '2', '-i', '0.3', '-W', '1', address],
+                                  capture_output=True, timeout=5).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    def sample_topology(self, ping_cmd):
+        nodes = TOPOLOGY.get('nodes', {})
+        # A device that has not (yet) taken its declared address is found by MAC.
+        # GOTCHA: only while the declared address is unresolved, so an old
+        # neighbour entry cannot replace an address that is in use.
+        before = self.get_runtime_neighbors()
+        leases = self.get_runtime_dhcp_leases()
+        addresses = {name: topology_address(node, before, leases) for name, node in nodes.items()
+                     if name != TOPOLOGY.get('observer')}
+        silent = {name: False for name, address in addresses.items() if not address and nodes[name].get('macAddress')}
+        addresses = {name: address for name, address in addresses.items() if address}
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            answers = dict(zip(addresses, pool.map(lambda a: self.ping_once(ping_cmd, a), addresses.values())))
+        # Some devices drop ping but must answer ARP; the ping just refreshed the entry.
+        resolved = {entry['address'] for entry in self.get_runtime_neighbors() if entry['state'] == 'REACHABLE'}
+        answers = {name: answered or addresses[name] in resolved for name, answered in answers.items()}
+        answers.update(silent)
+        ports, ports_available = self.get_switch_ports()
+        return TOPOLOGY_MONITOR.update(answers, ports, self.get_carriers(), ports_available, addresses=addresses)
+
+    def get_switch_ports(self):
+        """Port state by (switch address, ifIndex), from the SNMP exporter's if_mib metrics."""
+        if not PROMETHEUS_URL:
+            return {}, False
+        try:
+            status = self.prometheus_api('query', {'query': 'ifOperStatus'})
+            speeds = self.prometheus_api('query', {'query': 'ifHighSpeed'})
+        except (OSError, ValueError) as exc:
+            logger.warning('Network map: cannot read switch ports: %s', exc)
+            return {}, False
+        ports = {}
+        for series in status:
+            key = self.switch_port_key(series)
+            if key:
+                ports[key] = {'up': float(series['value'][1]) == 1, 'speed': None}
+        for series in speeds:
+            key = self.switch_port_key(series)
+            if key in ports and float(series['value'][1]) > 0:
+                ports[key]['speed'] = int(float(series['value'][1]))
+        return ports, True
+
+    def switch_port_key(self, series):
+        metric = series.get('metric', {})
+        try:
+            return metric['instance'], int(metric['ifIndex'])
+        except (KeyError, ValueError):
+            return None
+
+    def get_carriers(self):
+        carriers = {}
+        for link in topology_links(TOPOLOGY):
+            for node, port in ((link['a'], link['aPort']), (link['b'], link['bPort'])):
+                name = port.get('name') or ''
+                if node != TOPOLOGY.get('observer') or not INTERFACE_NAME_RE.match(name):
+                    continue
+                try:
+                    carriers[name] = Path(f'/sys/class/net/{name}/carrier').read_text().strip() == '1'
+                except OSError as exc:
+                    # GOTCHA: carrier reads fail with EINVAL while the interface is
+                    # administratively down; that says nothing about the cable.
+                    logger.debug('No carrier state for %s: %s', name, exc)
+        return carriers
 
     def format_epoch(self, value):
         if not value:
@@ -4678,11 +5010,25 @@ def sample_clients_forever():
         time.sleep(CLIENTS_SAMPLE_INTERVAL)
 
 
+def sample_topology_forever():
+    """Keep the network map current, so opening the page costs no probes."""
+    sampler = RouterAPIHandler.__new__(RouterAPIHandler)
+    ping_cmd = sampler.find_ping()
+    while True:
+        try:
+            sampler.sample_topology(ping_cmd)
+        except Exception as exc:
+            logger.warning('Network map sampling failed: %s', exc)
+        time.sleep(TOPOLOGY_SAMPLE_INTERVAL)
+
+
 def run_server():
     """Start the HTTP server"""
     handler = RouterAPIHandler
 
     threading.Thread(target=sample_clients_forever, name='clients-sampler', daemon=True).start()
+    if TOPOLOGY.get('nodes'):
+        threading.Thread(target=sample_topology_forever, name='topology-sampler', daemon=True).start()
 
     with DashboardHTTPServer((BIND, PORT), handler) as httpd:
         print(f"Router Dashboard serving on http://{BIND}:{PORT}")

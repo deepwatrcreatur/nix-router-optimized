@@ -81,6 +81,14 @@ class Dashboard {
     });
     this.renderWidget('overview', traffic);
 
+    if (this.config.topology) {
+      this.renderWidget('network', new TopologyWidget({
+        id: 'network-map',
+        grid: { w: 12, h: 13 },
+        refreshInterval: 10000
+      }));
+    }
+
     // Interface widgets
     const interfaces = this.config.interfaces || [
       { device: 'wan', label: 'WAN', role: 'wan' },

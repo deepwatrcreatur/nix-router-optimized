@@ -14,6 +14,40 @@ let
   cfg = config.services.router-dashboard;
   fail2banSnapshotFile = "/run/router-dashboard/fail2ban-status.json";
   keaLeaseSnapshotFile = "/run/router-dashboard/kea-dhcp4.leases";
+  topologyPortType = types.submodule {
+    options = {
+      name = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "gi5";
+        description = ''
+          Port name shown on the map. On the observer it is the interface
+          name, and its carrier is read from the kernel.
+        '';
+      };
+      ifIndex = mkOption {
+        type = types.nullOr types.ints.positive;
+        default = null;
+        example = 43;
+        description = "SNMP ifIndex of the port, to read its link state from Prometheus.";
+      };
+    };
+  };
+  mkTopologyPort = description: mkOption {
+    type = topologyPortType;
+    default = { };
+    inherit description;
+  };
+  topologyNodes = cfg.topology.nodes;
+  topologyNames = attrNames topologyNodes;
+  # Following uplinks from a node must end within as many steps as there are nodes.
+  topologyHasCycle =
+    let
+      ends = steps: name:
+        let uplink = topologyNodes.${name}.uplink or null;
+        in uplink == null || (steps > 0 && ends (steps - 1) uplink.node);
+    in
+    !(all (ends (length topologyNames)) topologyNames);
   clientsSeenStateFile = "/var/lib/router-dashboard/clients-seen.json";
   # The health summary queries the local Prometheus when this host runs one.
   prometheusCfg = config.services.prometheus;
@@ -768,6 +802,7 @@ let
           broadcastAddress = device.broadcastAddress;
           port = device.port;
         }) cfg.wakeOnLan.devices)},
+        topology: ${builtins.toJSON (cfg.topology.nodes != { })},
         nat64Enabled: ${builtins.toJSON (config.services.router-nat64.enable or false)},
         refreshInterval: ${toString cfg.refreshInterval},
         theme: ${builtins.toJSON cfg.theme}
@@ -1026,6 +1061,122 @@ in {
       '';
     };
 
+    topology = {
+      observer = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "router";
+        description = ''
+          Node that stands for this router. Everything on the map is judged
+          from here: a device behind a failed one is shown as cut off.
+          Required when `topology.nodes` is not empty.
+        '';
+      };
+
+      nodes = mkOption {
+        default = { };
+        description = ''
+          Devices on the Network map, and the cable each one hangs from.
+          The map is hidden while this is empty.
+        '';
+        example = literalExpression ''
+          {
+            router = { kind = "router"; };
+            core = {
+              kind = "switch";
+              address = "10.0.10.2";
+              uplink = { node = "router"; ownPort = { name = "gi1"; ifIndex = 1; }; };
+            };
+            desk-switch = {
+              kind = "switch";
+              managed = false;
+              uplink = { node = "core"; parentPort = { name = "gi7"; ifIndex = 7; }; };
+            };
+          }
+        '';
+        type = types.attrsOf (types.submodule {
+          options = {
+            label = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              description = "Name on the map; the attribute name when null.";
+            };
+            kind = mkOption {
+              type = types.enum [ "internet" "modem" "router" "switch" "ap" "server" "vm" "storage" "device" ];
+              default = "device";
+              description = "Device class shown on the map.";
+            };
+            address = mkOption {
+              type = types.nullOr (types.strMatching "[0-9A-Fa-f.:]+");
+              default = null;
+              description = ''
+                IP address to ping. It is also the Prometheus `instance` label
+                under which this device's SNMP port metrics are looked up.
+              '';
+            };
+            macAddress = mkOption {
+              type = types.nullOr (types.strMatching "([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}");
+              default = null;
+              description = ''
+                MAC address, to find a DHCP device that is not at `address`,
+                for example before it picks up a new reservation.
+              '';
+            };
+            managed = mkOption {
+              type = types.bool;
+              default = true;
+              description = ''
+                Set to false for a switch or converter without an address. Its
+                state is then inferred from its cable and what is behind it.
+              '';
+            };
+            confirmed = mkOption {
+              type = types.bool;
+              default = true;
+              description = "Set to false to mark this device's wiring as a guess on the map.";
+            };
+            note = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              description = "Extra text in the device's details.";
+            };
+            uplink = mkOption {
+              default = null;
+              description = "Cable towards the internet; null for the top of the map.";
+              type = types.nullOr (types.submodule {
+                options = {
+                  node = mkOption {
+                    type = types.str;
+                    description = "Name of the node at the other end.";
+                  };
+                  parentPort = mkTopologyPort "Port on the uplink node.";
+                  ownPort = mkTopologyPort "Port on this node.";
+                };
+              });
+            };
+          };
+        });
+      };
+
+      extraLinks = mkOption {
+        default = [ ];
+        description = "Cables beside the uplinks, such as a second WAN leg or an HA sync cable.";
+        type = types.listOf (types.submodule {
+          options = {
+            a = mkOption { type = types.str; description = "Node at one end."; };
+            b = mkOption { type = types.str; description = "Node at the other end."; };
+            aPort = mkTopologyPort "Port on node `a`.";
+            bPort = mkTopologyPort "Port on node `b`.";
+            label = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              description = "Text on the link.";
+            };
+          };
+        });
+      };
+    };
+
     cloudflareTokenFile = mkOption {
       type = types.nullOr types.str;
       default =
@@ -1091,6 +1242,7 @@ in {
           DASHBOARD_OUI_FILE = "${pkgs.hwdata}/share/hwdata/oui.txt";
           DASHBOARD_CLIENTS_STATE_FILE = clientsSeenStateFile;
           DASHBOARD_CLIENTS_HIDDEN_MACS = builtins.toJSON cfg.clients.hiddenMacAddresses;
+          DASHBOARD_TOPOLOGY = builtins.toJSON cfg.topology;
           # WHY: with router-ha, VRRP transitions come from its structured
           # events (with the reason); keepalived's own lines are the fallback.
           DASHBOARD_HA_EVENTS = if config.services.router-ha.enable or false then "1" else "0";
@@ -1401,6 +1553,23 @@ in {
         {
           assertion = all (entry: builtins.elem entry.name monitoredServiceNames) normalizedServiceControlServices;
           message = "router-dashboard service-control services must also be present in the monitored dashboard service list.";
+        }
+        {
+          assertion = topologyNodes == { } || (cfg.topology.observer != null && topologyNodes ? ${cfg.topology.observer});
+          message = "router-dashboard topology.observer must name the topology node that is this router.";
+        }
+        {
+          assertion =
+            let
+              uplinks = map (node: node.uplink.node) (filter (node: node.uplink != null) (attrValues topologyNodes));
+              ends = concatMap (link: [ link.a link.b ]) cfg.topology.extraLinks;
+            in
+            all (name: topologyNodes ? ${name}) (uplinks ++ ends);
+          message = "router-dashboard topology uplinks and extraLinks must name declared topology nodes.";
+        }
+        {
+          assertion = !topologyHasCycle;
+          message = "router-dashboard topology uplinks must not form a loop; put the redundant cable in topology.extraLinks.";
         }
       ];
     }
