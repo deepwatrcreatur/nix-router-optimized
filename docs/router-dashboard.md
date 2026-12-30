@@ -1,4 +1,4 @@
-# Router dashboard: health strip, Clients page, activity feed, history charts and network map
+# Router dashboard: health strip, Clients page, activity feed, history charts, network map and networkd leases
 
 `services.router-dashboard` serves a local web console. This page covers the
 two surfaces meant for a quick look: the health strip at the top of
@@ -58,7 +58,9 @@ count beside it is the precise figure.
 
 `GET /api/clients` returns one record per MAC address, joined from:
 
-- DHCP leases (Kea lease files, or Technitium's lease API);
+- DHCP leases: Technitium's lease API, else Kea's lease files, else the
+  leases of systemd-networkd's own DHCP server (`services.router-dhcp`),
+  read with `networkctl --json=short`;
 - the kernel neighbour tables (`ip -4/-6 neigh`), which give presence and
   IPv6 addresses;
 - declared reservations in the inventory export, which give the name.
@@ -243,6 +245,27 @@ start again when the dashboard restarts.
 `/api/topology` returns the last sample and takes no parameters. A request
 never triggers a probe.
 
+## DHCP leases from router-dhcp
+
+`services.router-dhcp` runs systemd-networkd's built-in DHCP server, which
+keeps its leases in networkd rather than in a file the dashboard can read.
+With router-dhcp enabled (`DASHBOARD_NETWORKD_DHCP=1`), the DHCP widget,
+the inventory overlay and the Clients page read them from
+`networkctl --json=short`. That calls networkd's varlink `Describe`
+method, which any local user may call (the socket is mode 0666 and needs no
+polkit check), so the dashboard user needs no extra rights.
+
+Each interface with a DHCP server gives its bound leases (address, MAC,
+hostname, expiry) and its static leases. A static lease the client has
+taken shows once, as bound. A static lease nobody has taken shows in the
+DHCP widget without an expiry, with the MAC taken from its client ID, but
+it is not runtime evidence: the Clients page and the inventory overlay
+ignore it, so a reserved host that never connected stays `reserved`. The
+widget's provider is `networkd`, with one section per interface.
+
+networkd's leases come last, after Technitium and Kea, and not at all when
+the inventory declares a Kea scope, the same rule the DHCP widget follows.
+
 ## Checks
 
 - `router-dashboard-health-clients-unit-tests`: state rules, the client
@@ -252,6 +275,14 @@ never triggers a probe.
   every event type parsed from fixture journal entries, the source
   allowlist, restart collapsing, the new-client baseline and the journal
   write.
+- `router-dashboard-health-clients-unit-tests` also runs
+  `test_networkd_leases.py`: networkd's lease JSON (systemd 259 shape),
+  static and bound leases, and networkctl failures.
+- `router-dashboard-networkd-dhcp-eval`: router-dhcp turns the networkd
+  lease reader on.
+- `vm-router-dashboard-networkd-leases`: a router on router-dhcp and a DHCP
+  client; the DHCP widget and the Clients page show the client's lease and
+  hostname, and the static lease.
 - `router-dashboard-activity-eval`: the HA flag, the journal group and the
   widget reach the page.
 - `router-dashboard-health-clients-unit-tests` also runs `test_charts.py`:

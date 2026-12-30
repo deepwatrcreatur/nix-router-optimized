@@ -579,6 +579,78 @@ class TopologyMonitor:
 TOPOLOGY_MONITOR = TopologyMonitor(TOPOLOGY)
 
 
+# systemd-networkd's own DHCP server (services.router-dhcp). Its leases live in
+# networkd, not in a file the dashboard can read, so they come from networkctl.
+NETWORKD_DHCP_ENABLED = os.environ.get('DASHBOARD_NETWORKD_DHCP', '0') == '1'
+
+
+def _networkd_bytes(value):
+    """networkd prints addresses and hardware addresses as JSON byte arrays."""
+    # GOTCHA: bool is an int subclass; JSON true/false are not bytes.
+    if not isinstance(value, list) or not all(type(b) is int and 0 <= b <= 255 for b in value):
+        return None
+    return bytes(value)
+
+
+def _networkd_lease_mac(lease):
+    chaddr = _networkd_bytes(lease.get('HardwareAddress'))
+    length = lease.get('HardwareAddressLength')
+    if chaddr and type(length) is int and 0 < length <= len(chaddr):
+        return ':'.join(f'{b:02x}' for b in chaddr[:length])
+    # WHY: a lease made from a client ID alone (htype 1 + MAC) still names the device.
+    client_id = _networkd_bytes(lease.get('ClientId'))
+    if client_id and len(client_id) == 7 and client_id[0] == 1:
+        return ':'.join(f'{b:02x}' for b in client_id[1:])
+    return ''
+
+
+def parse_networkd_dhcp_server_leases(description):
+    """Leases from `networkctl --json=short` (systemd 255+), shaped like the Kea leases.
+
+    Each interface running the DHCP server carries DHCPServer.Leases (bound,
+    with ExpirationRealtimeUSec) and DHCPServer.StaticLeases (no expiry).
+    """
+    leases = []
+    interfaces = description.get('Interfaces') if isinstance(description, dict) else None
+    for iface in interfaces if isinstance(interfaces, list) else []:
+        if not isinstance(iface, dict) or not isinstance(iface.get('DHCPServer'), dict):
+            continue
+        name = iface.get('Name') or ''
+        server = iface['DHCPServer']
+        for kind in ('Leases', 'StaticLeases'):
+            entries = server.get(kind)
+            for lease in entries if isinstance(entries, list) else []:
+                if not isinstance(lease, dict):
+                    continue
+                address = _networkd_bytes(lease.get('Address'))
+                if not address or len(address) != 4:
+                    continue
+                expire_epoch = 0
+                expiry = lease.get('ExpirationRealtimeUSec')
+                if kind == 'Leases' and type(expiry) is int and expiry > 0:
+                    expire_epoch = expiry // 1_000_000
+                hostname = lease.get('Hostname')
+                leases.append({
+                    'address': socket.inet_ntoa(address),
+                    'hostname': hostname.rstrip('.') if isinstance(hostname, str) else '',
+                    'hardwareAddress': _networkd_lease_mac(lease),
+                    'leaseExpires': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(expire_epoch)) if expire_epoch else '',
+                    'expire_epoch': expire_epoch,
+                    'scope': name,
+                    'interface': name,
+                    'static': kind == 'StaticLeases',
+                })
+    # A static lease the client has taken also shows as bound: keep the bound
+    # one. Keyed per interface: two segments may hand out the same address.
+    by_key = {}
+    for lease in leases:
+        key = (lease['interface'], lease['address'])
+        current = by_key.get(key)
+        if current is None or (current['static'] and not lease['static']):
+            by_key[key] = lease
+    return sorted(by_key.values(), key=lambda lease: (socket.inet_aton(lease['address']), lease['interface']))
+
+
 # Activity feed (/api/events): typed events from a narrow allowlist of journal sources.
 EVENT_SYSLOG_TAG = 'router-dashboard-event'
 HA_EVENT_SYSLOG_TAG = 'router-ha-event'
@@ -2570,6 +2642,8 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             # handed out any leases, so don't key Kea mode off lease count.
             kea_scope = self.get_kea_scope_from_inventory()
             kea_active = bool(kea_leases) or kea_scope is not None
+            networkd_leases = [] if kea_active else self.get_networkd_dhcp_leases()
+            networkd_active = not kea_active and NETWORKD_DHCP_ENABLED
             token = self.get_technitium_token()
             scopes = []
 
@@ -2580,12 +2654,15 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
 
                 if self.technitium_response_ok(scopes_data):
                     scopes = scopes_data.get('response', {}).get('scopes', [])
-                elif not kea_active:
+                elif not kea_active and not networkd_active:
                     self.send_json({
                         'available': False,
                         'message': self.technitium_error_message(scopes_data, 'Failed to get DHCP scopes')
                     })
                     return
+            elif networkd_active:
+                self.send_networkd_dhcp_leases(networkd_leases)
+                return
             elif not kea_active:
                 self.send_json({
                     'available': False,
@@ -2603,6 +2680,10 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
                 leases_data = self.fetch_technitium_api(leases_url)
                 if self.technitium_response_ok(leases_data):
                     all_raw_leases = leases_data.get('response', {}).get('leases', [])
+
+            if networkd_active and not all_raw_leases:
+                self.send_networkd_dhcp_leases(networkd_leases)
+                return
 
             if kea_active and not all_raw_leases:
                 # Kea is the active DHCP server. Technitium's scope list (often
@@ -3688,7 +3769,25 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
                     lease['interface'] = interface_name
             return kea_leases
 
-        return []
+        # INVARIANT: same precedence as handle_dhcp_leases(): a declared Kea
+        # scope means Kea serves DHCP, even before it has handed out a lease.
+        if self.get_kea_scope_from_inventory() is not None:
+            return []
+        # WHY: a static lease nobody has taken is configuration, not runtime
+        # evidence; counting it would mark a never-seen host as leased.
+        return [lease for lease in self.get_networkd_dhcp_leases() if not lease['static']]
+
+    def get_networkd_dhcp_leases(self):
+        """Leases held by systemd-networkd's DHCP server, or [] when it is not in use."""
+        if not NETWORKD_DHCP_ENABLED:
+            return []
+        try:
+            result = subprocess.run(['networkctl', '--json=short'], capture_output=True, text=True, timeout=5)
+            if result.returncode != 0:
+                return []
+            return parse_networkd_dhcp_server_leases(json.loads(result.stdout or '{}'))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return []
 
     def normalize_mac_address(self, value):
         return re.sub(r'[^0-9A-F]', '', (value or '').upper())
@@ -3910,6 +4009,34 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             scope['startingAddress'] = min(pools)[2]
             scope['endingAddress'] = max(pools, key=lambda pool: pool[1])[3]
         return scope
+
+    def send_networkd_dhcp_leases(self, leases):
+        """The DHCP widget's payload for networkd's DHCP server, one section per interface."""
+        interfaces = sorted({lease['interface'] for lease in leases})
+        sections = []
+        for name in interfaces:
+            own = [lease for lease in leases if lease['interface'] == name]
+            sections.append({
+                'id': name,
+                'title': name,
+                'scope': name,
+                'interface': name,
+                'enabled': True,
+                'startAddress': '',
+                'endAddress': '',
+                'leaseCount': len(own),
+                'leases': own[:50],
+            })
+        self.send_json({
+            'available': True,
+            'provider': 'networkd',
+            'scopes': [{key: section[key] for key in ('scope', 'interface', 'enabled', 'startAddress', 'endAddress', 'leaseCount')}
+                       | {'name': section['scope']} for section in sections],
+            'leases': leases[:100],
+            'sections': sections,
+            'totalLeases': len(leases),
+            'displayedLeases': min(len(leases), 100),
+        })
 
     def send_kea_dhcp_leases(self, leases, scopes):
         scope = scopes[0] if scopes else {}
