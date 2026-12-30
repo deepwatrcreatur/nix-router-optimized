@@ -297,7 +297,7 @@ in
           message = "index.html must load global-search.js before main.js, and main.js must use it in place of the old widget-text search.";
         }
         {
-          assertion = lib.hasInfix "focusSearchResult(mac)" (builtins.readFile ../modules/router-dashboard/js/widgets/clients-widget.js)
+          assertion = lib.hasInfix "focusSearchResult(target)" (builtins.readFile ../modules/router-dashboard/js/widgets/clients-widget.js)
             && lib.hasInfix "focusSearchResult(target)" (builtins.readFile ../modules/router-dashboard/js/widgets/inventory-widget.js);
           message = "Search results jump to a client row and an inventory entry through focusSearchResult().";
         }
