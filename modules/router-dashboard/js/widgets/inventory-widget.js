@@ -181,6 +181,36 @@ class InventoryWidget extends BaseWidget {
     }
   }
 
+  /**
+   * Global search: show one entry. The target is the filter text, or
+   * { view, text } for an entry outside the Hosts view (an interface).
+   * The view and status filter are reset, or a tab or status chip left
+   * selected earlier could hide the result.
+   */
+  focusSearchResult(target) {
+    const { view = 'hosts', text = '', id = null } = typeof target === 'object' && target !== null ? target : { text: target };
+    this.activeView = view;
+    this.statusFilter = 'all';
+    this.container?.querySelectorAll('.inventory-view-tab').forEach(tab => {
+      tab.classList.toggle('is-active', tab.dataset.inventoryView === this.activeView);
+    });
+    const input = this.container?.querySelector(`#${this.id}-filter`);
+    if (input) input.value = text;
+    this.filter = String(text).trim().toLowerCase();
+    // A substring filter also keeps eth0.100 for "eth0" (or 10.0.10.100 for
+    // 10.0.10.10); select the exact match so an earlier selection cannot stay
+    // in the detail pane.
+    const exact = (items, keys) => (items || []).find(item =>
+      (id != null && item.id === id)
+      || (id == null && keys.some(key => String(item[key] || '').toLowerCase() === this.filter)));
+    if (view === 'interfaces') {
+      this.selectedInterfaceId = exact(this.inventory?.interfaces, ['device', 'name'])?.id ?? null;
+    } else if (view === 'hosts') {
+      this.selectedHostId = exact(this.inventory?.hosts, ['ipv4Address', 'label', 'hostname', 'macAddress'])?.id ?? null;
+    }
+    this.renderActiveView();
+  }
+
   renderActiveView() {
     const filterBar = this.container?.querySelector(`#${this.id}-status-filters`);
     if (filterBar) {

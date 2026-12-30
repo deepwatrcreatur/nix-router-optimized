@@ -114,6 +114,27 @@ class ClientsWidget extends BaseWidget {
     }
   }
 
+  /** Global search: show one client by MAC, whatever the current filters hide. */
+  focusSearchResult(target) {
+    const { mac, hidden = false } = typeof target === 'object' && target !== null ? target : { mac: target };
+    const byId = suffix => this.container.querySelector(`#${this.id}-${suffix}`);
+    const client = (this.clients || []).find(entry => entry.mac === mac);
+    // Search fetches /clients itself, so it can know a hidden client this
+    // table has not loaded yet; trust its flag as well as our own data.
+    const showHidden = Boolean(hidden || (client && client.hidden) || this.filters.showHidden);
+    this.filters = { text: mac.toLowerCase(), presence: 'all', network: '', showHidden };
+    byId('search').value = mac;
+    byId('presence').value = 'all';
+    byId('network').value = '';
+    byId('hidden').checked = this.filters.showHidden;
+    this.renderRows();
+    const row = this.container.querySelector(`tr[data-mac="${CSS.escape(mac)}"]`);
+    if (row) {
+      row.classList.add('is-search-match');
+      setTimeout(() => row.classList.remove('is-search-match'), 2000);
+    }
+  }
+
   updateNetworks(networks) {
     const select = this.container.querySelector(`#${this.id}-network`);
     if (!select) return;
@@ -211,7 +232,7 @@ class ClientsWidget extends BaseWidget {
         : '<span class="clients-dim">--</span>';
       const ipv6 = (client.ipv6 || []).filter(address => !address.toLowerCase().startsWith('fe80:'));
       const firstSeen = client.firstSeen ? `first ${new Date(client.firstSeen).toLocaleDateString()}` : '';
-      return `<tr>
+      return `<tr data-mac="${this.escapeHtml(client.mac)}">
         <td>${name}${role}</td>
         <td><code>${this.escapeHtml(client.mac)}</code><div class="clients-dim">${this.escapeHtml(client.vendor || 'Unknown vendor')}</div></td>
         <td>${(client.ipv4 || []).map(address => `<code>${this.escapeHtml(address)}</code>`).join('<br>') || '<span class="clients-dim">--</span>'}</td>
