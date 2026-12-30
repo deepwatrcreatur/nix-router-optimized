@@ -669,14 +669,19 @@ def _nft_bytes(counter):
 def parse_accounting_table(document):
     """Cumulative bytes per MAC and direction from `nft -j list table netdev ...`.
 
-    Returns {'up': {mac: bytes}, 'down': {mac: bytes}}, with the
-    unattributed counters under the UNATTRIBUTED key of each direction.
+    Returns {'up': {mac: bytes}, 'down': {mac: bytes}, 'generation': handle},
+    with the unattributed counters under the UNATTRIBUTED key of each
+    direction and the table's handle as its generation.
     """
-    sample = {'up': {}, 'down': {}}
+    sample = {'up': {}, 'down': {}, 'generation': None}
     for item in (document or {}).get('nftables', []) or []:
         if not isinstance(item, dict):
             continue
-        if isinstance(item.get('set'), dict):
+        if isinstance(item.get('table'), dict):
+            # A recreated table gets a new handle; that marks a counter reset.
+            handle = item['table'].get('handle')
+            sample['generation'] = handle if type(handle) is int else None
+        elif isinstance(item.get('set'), dict):
             direction = item['set'].get('name')
             if direction not in sample:
                 continue
@@ -705,14 +710,15 @@ def parse_accounting_table(document):
 def accounting_deltas(previous, sample):
     """Bytes since `previous` per direction and key.
 
-    A count lower than before means the counter restarted (the table was
-    reloaded, or the host's element expired and came back): all of it is new.
-    A key missing before is new too, since its element was created after the
-    previous sample.
+    A new table generation (the table was reloaded) makes every count new,
+    whatever its size. Within one generation a count lower than before means
+    the host's element expired and came back, so all of it is new too, as is
+    a key missing before: its element was created after the previous sample.
     """
     deltas = {'up': {}, 'down': {}}
+    reloaded = (previous or {}).get('generation') != sample.get('generation')
     for direction in deltas:
-        before = (previous or {}).get(direction, {}) or {}
+        before = {} if reloaded else ((previous or {}).get(direction, {}) or {})
         for key, count in (sample.get(direction) or {}).items():
             prior = before.get(key)
             delta = count - prior if isinstance(prior, int) and count >= prior else count
@@ -761,6 +767,7 @@ class TopTalkersTracker:
             # Keys absent now are dropped, so a host that expires and returns
             # is counted from zero.
             self.state['last'] = {d: dict(sample.get(d) or {}) for d in ('up', 'down')}
+            self.state['last']['generation'] = sample.get('generation')
             oldest = now - now % 3600 - self.hours * 3600
             self.state['buckets'] = {
                 ts: bucket for ts, bucket in self.state['buckets'].items()

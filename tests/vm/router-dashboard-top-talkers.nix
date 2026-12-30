@@ -112,11 +112,13 @@ mkRouterTest {
     router.wait_for_unit("router-firewall-flowtable.service")
     router.wait_for_unit("router-dashboard-accounting.service")
     router.wait_for_unit("router-dashboard.service")
+    router.wait_for_open_port(8888)
     client.wait_until_succeeds("ping -c1 -W1 198.51.100.1", timeout=60)
     mac = client.succeed("cat /sys/class/net/eth1/address").strip()
 
     with subtest("the card is on the Clients page and the API is on"):
-        router.succeed("curl -sf http://127.0.0.1:8888/js/config.js | grep -q 'topTalkersEnabled: true'")
+        config_js = router.succeed("curl -sf http://127.0.0.1:8888/js/config.js")
+        assert "topTalkersEnabled: true" in config_js, config_js
         router.succeed("curl -sf http://127.0.0.1:8888/ | grep -q top-talkers-widget.js")
         router.succeed("nft list chain netdev router-accounting lan_ingress | grep -q 'device \"eth2\"'")
         # The first sample is a baseline; wait for it so the test traffic counts.
@@ -135,11 +137,10 @@ mkRouterTest {
         assert down >= 60 * MB, f"download of {down} bytes is short of the 60 MB received"
         assert counter_bytes("unattributed_up") < MB, "the client's traffic should not be unattributed"
 
-    with subtest("the router's own traffic is not a host's"):
+    with subtest("traffic with the router counts for the host"):
         before = set_bytes("down", mac)
         router.succeed("ping -c 20 -i 0.2 -s 1400 10.0.10.50")
-        assert counter_bytes("router_tx") >= 20 * 1400
-        assert set_bytes("down", mac) - before < 1400, "pings from the router were counted for the client"
+        assert set_bytes("down", mac) - before >= 20 * 1400, "pings from the router should count as the client's download"
 
     with subtest("multicast from the client is not counted"):
         before = set_bytes("up", mac)

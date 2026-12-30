@@ -321,14 +321,18 @@ whose elements carry a counter and expire after two idle hours.
   `vm-router-dashboard-top-talkers` checks that an offloaded iperf3 flow is
   counted in full.
 - **What is left out.** Frames to or from a multicast or broadcast MAC,
-  and anything that is not IPv4 or IPv6 (ARP, for one), are skipped. Traffic to or from the
-  router itself (DNS, the dashboard, SSH) goes to the `router_rx` and
-  `router_tx` counters, not to a host.
+  and anything that is not IPv4 or IPv6 (ARP, for one), are skipped.
+- **Traffic with the router counts.** A host's DNS queries, dashboard
+  visits or transfers to a share on the router count like any other
+  traffic. There is no reliable way to leave them out: hairpin NAT makes
+  forwarded LAN-to-LAN packets look like the router's, and netdev ingress
+  runs before conntrack could tell them apart.
 - **By MAC, on the LAN side.** A host behind another router or a NAT counts
   as that router. A host on two LAN interfaces is one host.
 - **Bounded.** Each set holds at most `maxHosts` hosts. Traffic of a host
   that finds the set full is added to `unattributed_up` or
   `unattributed_down`, and the card shows the total as "unattributed".
+  The packet itself passes: a failed `update` only ends its rule.
   Nothing is exported to Prometheus, so the accounting adds no series.
 - **Cost.** One set lookup and update per packet on the LAN interfaces,
   in both directions, including packets the flowtable offloads. That is
@@ -346,9 +350,9 @@ most 25 hourly buckets of `maxHosts` hosts.
 - The first read after the state file is created is a baseline: the
   counters hold traffic from an unknown span, so it is not ranked. The card
   says "since HH:MM" until 24 hours have been covered.
-- A counter lower than at the previous read restarted, and all of it is
-  new. That happens when the table is reloaded, or when a host's element
-  expired and came back.
+- A reloaded table has a new handle, and every count in it is new. Within
+  one table, a counter lower than at the previous read means the host's
+  element expired and came back; all of it is new too.
 - Traffic while the dashboard is stopped is counted at its next read, in
   the hour of that read, as long as the table was not reloaded meanwhile.
 
@@ -400,8 +404,9 @@ network).
   environment and the card; nothing is loaded while the option is off.
 - `vm-router-dashboard-top-talkers`: a LAN client sends 40 MB and receives
   60 MB through the router's flowtable to an iperf3 peer on the WAN. The
-  flow is seen offloaded, the client's MAC is counted for all of it, pings
-  from the router are not, and the API ranks the client first. A reload of
+  flow is seen offloaded, the client's MAC is counted for all of it and
+  for pings from the router, broadcast and multicast are not, and the API
+  ranks the client first. A reload of
   nftables brings the table back and the totals keep growing.
 - `router-dashboard-health-clients-eval`: the environment, state directory
   and static assets the page needs.

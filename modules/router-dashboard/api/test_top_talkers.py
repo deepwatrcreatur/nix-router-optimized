@@ -20,13 +20,13 @@ def element(mac, count):
     return {"elem": {"val": mac, "expires": 7190, "counter": {"packets": 1, "bytes": count}}}
 
 
-def table(up=None, down=None, unattributed_up=0, unattributed_down=0):
+def table(up=None, down=None, unattributed_up=0, unattributed_down=0, handle=1):
     """`nft -j list table netdev router-accounting`, in the shape nftables 1.1 prints."""
     up = up or {}
     down = down or {}
     return {"nftables": [
         {"metainfo": {"version": "1.1.6", "json_schema_version": 1}},
-        {"table": {"family": "netdev", "name": "router-accounting", "handle": 1}},
+        {"table": {"family": "netdev", "name": "router-accounting", "handle": handle}},
         {"set": {"family": "netdev", "name": "up", "table": "router-accounting", "type": "ether_addr",
                  "flags": ["timeout", "dynamic"], "elem": [element(m, c) for m, c in up.items()]}},
         {"set": {"family": "netdev", "name": "down", "table": "router-accounting", "type": "ether_addr",
@@ -35,7 +35,8 @@ def table(up=None, down=None, unattributed_up=0, unattributed_down=0):
                      "packets": 1, "bytes": unattributed_up}},
         {"counter": {"family": "netdev", "name": "unattributed_down", "table": "router-accounting",
                      "packets": 1, "bytes": unattributed_down}},
-        {"counter": {"family": "netdev", "name": "router_rx", "table": "router-accounting",
+        # Any other counter in the table is not a host.
+        {"counter": {"family": "netdev", "name": "other", "table": "router-accounting",
                      "packets": 1, "bytes": 999}},
     ]}
 
@@ -51,10 +52,10 @@ class ParseAccountingTableTest(unittest.TestCase):
         self.assertEqual(sample["up"], {A: 100, server.UNATTRIBUTED: 7})
         self.assertEqual(sample["down"], {A: 1000, B: 5, server.UNATTRIBUTED: 9})
 
-    def test_router_counters_are_not_hosts(self):
-        sample = server.parse_accounting_table(table())
-        self.assertNotIn("router_rx", sample["up"])
+    def test_other_counters_are_not_hosts_and_the_handle_is_the_generation(self):
+        sample = server.parse_accounting_table(table(handle=7))
         self.assertEqual(sample["up"], {server.UNATTRIBUTED: 0})
+        self.assertEqual(sample["generation"], 7)
 
     def test_ignores_malformed_elements(self):
         document = table()
@@ -68,13 +69,13 @@ class ParseAccountingTableTest(unittest.TestCase):
         self.assertEqual(server.parse_accounting_table(document)["up"], {B: 42, server.UNATTRIBUTED: 0})
 
     def test_empty_document(self):
-        self.assertEqual(server.parse_accounting_table({}), {"up": {}, "down": {}})
+        self.assertEqual(server.parse_accounting_table({}), {"up": {}, "down": {}, "generation": None})
 
 
 class AccountingDeltasTest(unittest.TestCase):
     def test_growth_counter_restart_and_new_key(self):
-        previous = {"up": {A: 100, B: 500}, "down": {}}
-        sample = {"up": {A: 150, B: 20, "new": 30}, "down": {A: 0}}
+        previous = {"up": {A: 100, B: 500}, "down": {}, "generation": 1}
+        sample = {"up": {A: 150, B: 20, "new": 30}, "down": {A: 0}, "generation": 1}
         deltas = server.accounting_deltas(previous, sample)
         self.assertEqual(deltas["up"], {A: 50, B: 20, "new": 30})
         self.assertEqual(deltas["down"], {})
@@ -111,6 +112,16 @@ class TopTalkersTrackerTest(unittest.TestCase):
         self.tracker.record(self.sample(up={A: 120}), now=T0 + 70)
         totals, _ = self.tracker.totals(24, now=T0 + 80)
         self.assertEqual(totals[A], [120, 0])
+
+    def test_reload_with_a_higher_count_is_still_all_new(self):
+        # The table was recreated between samples and the host sent more than
+        # it had before: only the new handle shows the reset.
+        self.tracker.record(self.sample(up={A: 100}), now=T0 + 10)
+        self.tracker.record(self.sample(up={A: 300}), now=T0 + 70)
+        reloaded = server.parse_accounting_table(table(up={A: 450}, handle=2))
+        self.tracker.record(reloaded, now=T0 + 130)
+        totals, _ = self.tracker.totals(24, now=T0 + 140)
+        self.assertEqual(totals[A], [200 + 450, 0])
 
     def test_host_that_expires_and_returns_counts_from_zero(self):
         self.tracker.record(self.sample(up={A: 100}), now=T0 + 10)

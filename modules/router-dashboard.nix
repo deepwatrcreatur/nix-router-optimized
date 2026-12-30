@@ -650,6 +650,9 @@ let
   # WHY: docs/router-dashboard.md#top-talkers. Hosts are counted on the
   # LAN side, by MAC, at netdev ingress/egress: those hooks run before the
   # flowtable fast path, which a forward-chain counter would miss.
+  # GOTCHA: no "is it the router?" test. Hairpin masquerade makes forwarded
+  # packets look router-bound, and netdev ingress runs before conntrack, so
+  # traffic with the router itself counts for the host like any other.
   topTalkersCfg = cfg.topTalkers;
   topTalkersInterfaces =
     if topTalkersCfg.interfaces != [ ] then topTalkersCfg.interfaces
@@ -660,14 +663,11 @@ let
       set down { type ether_addr; size ${toString topTalkersCfg.maxHosts}; flags dynamic,timeout; timeout 2h; counter; }
       counter unattributed_up { }
       counter unattributed_down { }
-      counter router_rx { }
-      counter router_tx { }
       chain lan_ingress {
         type filter hook ingress devices = { @DEVICES@ } priority -500; policy accept;
         meta protocol != { ip, ip6 } return
         ether saddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 return
         ether daddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 return
-        fib daddr type local counter name "router_rx" return
         update @up { ether saddr } return
         counter name "unattributed_up"
       }
@@ -675,7 +675,6 @@ let
         type filter hook egress devices = { @DEVICES@ } priority -500; policy accept;
         meta protocol != { ip, ip6 } return
         ether daddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 return
-        fib saddr type local counter name "router_tx" return
         update @down { ether daddr } return
         counter name "unattributed_down"
       }
