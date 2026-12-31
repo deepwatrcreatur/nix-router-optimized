@@ -89,6 +89,10 @@ let
     inherit self eval lib pkgs;
   };
 
+  routerDashboardTopTalkersChecks = import ./router-dashboard-top-talkers.nix {
+    inherit self eval lib pkgs;
+  };
+
   routerSecretFileChecks = import ./router-secret-files.nix {
     inherit self lib eval;
   };
@@ -423,6 +427,7 @@ let
   vm-router-hw-sensors = vmHwSensorsCheck;
   vm-router-dashboard-health = import ./vm/router-dashboard-health.nix { inherit self lib pkgs; };
   vm-router-dashboard-networkd-leases = import ./vm/router-dashboard-networkd-leases.nix { inherit self lib pkgs; };
+  vm-router-dashboard-top-talkers = import ./vm/router-dashboard-top-talkers.nix { inherit self lib pkgs; };
   vm-router-security-hardened = vmSecurityHardenedCheck;
   vm-router-ha-wan-health = vmHaWanHealthCheck;
   vm-router-technitium-zone-ha = vmTechnitiumZoneHaCheck;
@@ -573,6 +578,7 @@ let
 // keaChecks
 // routerDashboardInventoryChecks
 // routerDashboardHealthChecks
+// routerDashboardTopTalkersChecks
 // routerSecretFileChecks
 // routerDashboardFirewallChecks
 // routerDashboardServiceControlChecks

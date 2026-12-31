@@ -10,6 +10,14 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ### Added
 
+- Top talkers on the dashboard's Clients page: LAN hosts ranked by bytes
+  over 24h, counted by MAC in a `netdev` nftables table that also sees
+  flowtable-offloaded flows. Opt-in with
+  `services.router-dashboard.topTalkers.enable`; bounded by `maxHosts`, with
+  the rest shown as unattributed, and nothing exported to Prometheus.
+  Docs: `docs/router-dashboard.md#top-talkers`. Checks:
+  `router-dashboard-top-talkers-{unit-tests,eval,interfaces-eval,off-eval}`
+  and `vm-router-dashboard-top-talkers`.
 - Network map on the dashboard's Network page: the wiring declared in
   `services.router-dashboard.topology.{observer,nodes,extraLinks}`, with live
   state from pings, SNMP port status in Prometheus and the router's own

@@ -651,6 +651,194 @@ def parse_networkd_dhcp_server_leases(description):
     return sorted(by_key.values(), key=lambda lease: (socket.inet_aton(lease['address']), lease['interface']))
 
 
+# Top talkers (/api/top-talkers): per-host LAN byte counts from the
+# router-dashboard-accounting nftables table, kept as hourly totals.
+TOP_TALKERS_ENABLED = os.environ.get('DASHBOARD_TOP_TALKERS', '0') == '1'
+TOP_TALKERS_TABLE = os.environ.get('DASHBOARD_TOP_TALKERS_TABLE', 'router-accounting')
+TOP_TALKERS_STATE_FILE = os.environ.get('DASHBOARD_TOP_TALKERS_STATE_FILE', '')
+TOP_TALKERS_SAMPLE_INTERVAL = 60
+TOP_TALKERS_HOURS = 24
+UNATTRIBUTED = 'unattributed'
+
+
+def _nft_bytes(counter):
+    value = counter.get('bytes') if isinstance(counter, dict) else None
+    return value if type(value) is int and value >= 0 else None
+
+
+def parse_accounting_table(document):
+    """Cumulative bytes per MAC and direction from `nft -j list table netdev ...`.
+
+    Returns {'up': {mac: bytes}, 'down': {mac: bytes}, 'generation': handle},
+    with the unattributed counters under the UNATTRIBUTED key of each
+    direction and the table's handle as its generation.
+    """
+    sample = {'up': {}, 'down': {}, 'generation': None}
+    for item in (document or {}).get('nftables', []) or []:
+        if not isinstance(item, dict):
+            continue
+        if isinstance(item.get('table'), dict):
+            # A recreated table gets a new handle; that marks a counter reset.
+            handle = item['table'].get('handle')
+            sample['generation'] = handle if type(handle) is int else None
+        elif isinstance(item.get('set'), dict):
+            direction = item['set'].get('name')
+            if direction not in sample:
+                continue
+            for element in item['set'].get('elem', []) or []:
+                # An element is {"elem": {"val": mac, "counter": {...}}}; one
+                # without a timeout can be the bare value, which has no counter.
+                inner = element.get('elem') if isinstance(element, dict) else None
+                if not isinstance(inner, dict):
+                    continue
+                mac = format_mac(inner.get('val')) if isinstance(inner.get('val'), str) else ''
+                count = _nft_bytes(inner.get('counter'))
+                if mac and count is not None:
+                    sample[direction][mac] = count
+        elif isinstance(item.get('counter'), dict):
+            name = item['counter'].get('name')
+            count = _nft_bytes(item['counter'])
+            if count is None:
+                continue
+            if name == 'unattributed_up':
+                sample['up'][UNATTRIBUTED] = count
+            elif name == 'unattributed_down':
+                sample['down'][UNATTRIBUTED] = count
+    return sample
+
+
+def accounting_deltas(previous, sample):
+    """Bytes since `previous` per direction and key.
+
+    A new table generation (the table was reloaded) makes every count new,
+    whatever its size. Within one generation a count lower than before means
+    the host's element expired and came back, so all of it is new too, as is
+    a key missing before: its element was created after the previous sample.
+    """
+    deltas = {'up': {}, 'down': {}}
+    reloaded = (previous or {}).get('generation') != sample.get('generation')
+    for direction in deltas:
+        before = {} if reloaded else ((previous or {}).get(direction, {}) or {})
+        for key, count in (sample.get(direction) or {}).items():
+            prior = before.get(key)
+            delta = count - prior if isinstance(prior, int) and count >= prior else count
+            if delta > 0:
+                deltas[direction][key] = delta
+    return deltas
+
+
+class TopTalkersTracker:
+    """Hourly per-host byte totals, built from successive accounting samples."""
+
+    def __init__(self, path, hours=TOP_TALKERS_HOURS):
+        self.path = Path(path) if path else None
+        self.hours = hours
+        self.lock = threading.Lock()
+        self.last_write = 0.0
+        self.state = self._empty()
+        if self.path:
+            try:
+                loaded = json.loads(self.path.read_text())
+                if isinstance(loaded, dict) and isinstance(loaded.get('buckets'), dict):
+                    self.state = {**self._empty(), **loaded}
+            except (OSError, ValueError):
+                pass
+
+    @staticmethod
+    def _empty():
+        return {'since': None, 'last': None, 'buckets': {}}
+
+    def record(self, sample, now=None):
+        now = int(now if now is not None else time.time())
+        hour = str(now - now % 3600)
+        with self.lock:
+            last = self.state.get('last')
+            # WHY: with no previous sample the counters hold traffic from an
+            # unknown span (since the table loaded); the first sample is a
+            # baseline, so only traffic seen between samples is ranked.
+            if last is not None:
+                bucket = self.state['buckets'].setdefault(hour, {})
+                for direction, index in (('up', 0), ('down', 1)):
+                    for key, delta in accounting_deltas(last, sample)[direction].items():
+                        totals = bucket.setdefault(key, [0, 0])
+                        totals[index] += delta
+            if self.state.get('since') is None:
+                self.state['since'] = now
+            # Keys absent now are dropped, so a host that expires and returns
+            # is counted from zero.
+            self.state['last'] = {d: dict(sample.get(d) or {}) for d in ('up', 'down')}
+            self.state['last']['generation'] = sample.get('generation')
+            oldest = now - now % 3600 - self.hours * 3600
+            self.state['buckets'] = {
+                ts: bucket for ts, bucket in self.state['buckets'].items()
+                if ts.isdigit() and int(ts) >= oldest
+            }
+            # WHY: as with the seen store, persist every 5 min, not each sample.
+            if self.path and now - self.last_write >= 300:
+                self.write()
+                self.last_write = now
+
+    def totals(self, hours, now=None):
+        """{key: [up, down]} over the last `hours` hours (the current one included)."""
+        now = int(now if now is not None else time.time())
+        start = now - now % 3600 - (hours - 1) * 3600
+        result = {}
+        with self.lock:
+            for ts, bucket in self.state['buckets'].items():
+                if not ts.isdigit() or int(ts) < start:
+                    continue
+                for key, (up, down) in bucket.items():
+                    totals = result.setdefault(key, [0, 0])
+                    totals[0] += up
+                    totals[1] += down
+            since = self.state.get('since')
+        return result, since
+
+    def write(self):
+        try:
+            with NamedTemporaryFile('w', dir=self.path.parent, delete=False, encoding='utf-8') as handle:
+                json.dump(self.state, handle)
+                temp_name = handle.name
+            os.replace(temp_name, self.path)
+        except OSError as exc:
+            logger.warning('Failed to persist top talkers store: %s', exc)
+
+
+def read_accounting_table():
+    result = subprocess.run(
+        ['nft', '-j', 'list', 'table', 'netdev', TOP_TALKERS_TABLE],
+        capture_output=True, text=True, timeout=10,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or f'nft exited with {result.returncode}')
+    return parse_accounting_table(json.loads(result.stdout))
+
+
+def rank_top_talkers(totals, clients, limit):
+    """The `limit` hosts with most bytes, named from the clients list."""
+    by_mac = {client.get('mac'): client for client in clients or []}
+    hosts = []
+    for mac, (up, down) in totals.items():
+        if mac == UNATTRIBUTED:
+            continue
+        client = by_mac.get(mac) or {}
+        hosts.append({
+            'mac': mac,
+            'name': client.get('name'),
+            'ipv4': (client.get('ipv4') or [None])[0],
+            'network': client.get('network'),
+            'vendor': client.get('vendor'),
+            'up': up,
+            'down': down,
+            'total': up + down,
+        })
+    hosts.sort(key=lambda host: (-host['total'], host['mac']))
+    return hosts[:limit], len(hosts)
+
+
+TOP_TALKERS = TopTalkersTracker(TOP_TALKERS_STATE_FILE if TOP_TALKERS_ENABLED else '')
+
+
 # Activity feed (/api/events): typed events from a narrow allowlist of journal sources.
 EVENT_SYSLOG_TAG = 'router-dashboard-event'
 HA_EVENT_SYSLOG_TAG = 'router-ha-event'
@@ -1076,6 +1264,8 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             self.handle_charts(query)
         elif path == '/api/topology':
             self.handle_topology()
+        elif path == '/api/top-talkers':
+            self.handle_top_talkers(query)
         elif path == '/api/inventory':
             self.handle_inventory()
         elif path == '/api/fail2ban/status':
@@ -2982,6 +3172,50 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
         else:
             response['available'] = True
         self.send_json(response)
+
+    def handle_top_talkers(self, query):
+        """Hosts ranked by LAN bytes over the last hours."""
+        unknown = sorted(set(query) - {'limit', 'hours'})
+        if unknown:
+            self.send_error_json(400, f'Unsupported parameter: {unknown[0]}')
+            return
+        try:
+            limit = int((query.get('limit') or ['10'])[0])
+            hours = int((query.get('hours') or [str(TOP_TALKERS_HOURS)])[0])
+        except ValueError:
+            self.send_error_json(400, 'limit and hours must be integers')
+            return
+        if not (1 <= limit <= 100 and 1 <= hours <= TOP_TALKERS_HOURS):
+            self.send_error_json(400, f'limit must be 1-100 and hours 1-{TOP_TALKERS_HOURS}')
+            return
+        if not TOP_TALKERS_ENABLED:
+            self.send_json({
+                'available': False,
+                'enabled': False,
+                'message': 'Traffic accounting is off (services.router-dashboard.topTalkers.enable)',
+                'hosts': [],
+            })
+            return
+        now = time.time()
+        totals, since = TOP_TALKERS.totals(hours, now)
+        try:
+            clients = self.collect_clients()
+        except Exception as exc:
+            logger.warning('Top talkers: client names unavailable: %s', exc)
+            clients = []
+        hosts, host_count = rank_top_talkers(totals, clients, limit)
+        unattributed = totals.get(UNATTRIBUTED, [0, 0])
+        self.send_json({
+            'available': True,
+            'enabled': True,
+            'hours': hours,
+            'generatedAt': round(now, 3),
+            'since': since,
+            'hostCount': host_count,
+            'hosts': hosts,
+            'unattributed': {'up': unattributed[0], 'down': unattributed[1]},
+            'total': sum(up + down for up, down in totals.values()),
+        })
 
     def handle_clients(self):
         """Every device the router knows of: leases, neighbours and declared hosts, by MAC."""
@@ -5149,6 +5383,16 @@ def sample_topology_forever():
         time.sleep(TOPOLOGY_SAMPLE_INTERVAL)
 
 
+def sample_top_talkers_forever():
+    """Fold the accounting counters into hourly totals while the dashboard runs."""
+    while True:
+        try:
+            TOP_TALKERS.record(read_accounting_table())
+        except Exception as exc:
+            logger.warning('Top talkers sampling failed: %s', exc)
+        time.sleep(TOP_TALKERS_SAMPLE_INTERVAL)
+
+
 def run_server():
     """Start the HTTP server"""
     handler = RouterAPIHandler
@@ -5156,6 +5400,8 @@ def run_server():
     threading.Thread(target=sample_clients_forever, name='clients-sampler', daemon=True).start()
     if TOPOLOGY.get('nodes'):
         threading.Thread(target=sample_topology_forever, name='topology-sampler', daemon=True).start()
+    if TOP_TALKERS_ENABLED:
+        threading.Thread(target=sample_top_talkers_forever, name='top-talkers-sampler', daemon=True).start()
 
     with DashboardHTTPServer((BIND, PORT), handler) as httpd:
         print(f"Router Dashboard serving on http://{BIND}:{PORT}")

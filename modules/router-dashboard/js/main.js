@@ -252,6 +252,16 @@ class Dashboard {
       }));
     });
 
+    // Top talkers: only when services.router-dashboard.topTalkers.enable is set.
+    if (this.config.topTalkersEnabled) {
+      const topTalkers = new TopTalkersWidget({
+        id: 'top-talkers',
+        grid: { w: 6, h: 6 },
+        refreshInterval: 60000
+      });
+      this.renderWidget('clients', topTalkers);
+    }
+
     const vpn = new VpnWidget({
       id: 'vpn-status',
       grid: { w: 12, h: 5 },
