@@ -13,6 +13,13 @@ In standard Linux routing, every single packet traverses the entire Netfilter ru
 - Subsequent packets in that flow bypass the standard firewall chains completely and are passed directly to the egress interface driver.
 - **Results**: 20-40% higher throughput on multi-gigabit connections, with CPU usage dropping by over 50%.
 
+The flowtable is added by `router-firewall-flowtable.service` once the
+interfaces are up, not by the static ruleset. The ruleset is loaded with
+`flush ruleset`, so the unit is `PartOf` nftables and reloaded with it: after
+`systemctl reload nftables` or a rebuild that changes the ruleset, it adds the
+flowtable back. Check with `nft list flowtable inet filter f`, and
+`conntrack -L | grep OFFLOAD` for offloaded flows.
+
 ### VoIP / SIP Friendly Bypass
 Flowtables can occasionally interfere with SIP/RTP media streams that negotiate dynamic RTP port ranges. To keep VoIP crystal clear without disabling flow offload globally:
 

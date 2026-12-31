@@ -104,6 +104,13 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ### Fixed
 
+- The router-firewall flowtable now comes back after an nftables reload or
+  restart (a `nixos-rebuild switch` that changes the ruleset, or `systemctl
+  reload nftables`). The ruleset's `flush ruleset` dropped it, and
+  `router-firewall-flowtable` stayed active, so offload stopped silently until
+  the next boot. The unit now follows nftables' reloads and restarts. Checks:
+  `router-firewall-flowtable-filters-missing-interfaces-eval` and
+  `vm-router-firewall-flowtable-reload`.
 - `conntrackd-sync-heartbeat` now reads conntrackd's received-packet count. It
   looked for `packets recv` where conntrackd prints `Pckts recv`, so
   `RouterHaConntrackSyncStale` fired on every healthy pair. The

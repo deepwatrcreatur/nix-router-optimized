@@ -794,11 +794,19 @@ in
       ];
       wants = [ "network-online.target" ];
       wantedBy = [ "multi-user.target" ];
+      # GOTCHA: the ruleset is loaded with `flush ruleset`, so every nftables
+      # reload or restart drops the flowtable added here while this unit stays
+      # active. Follow nftables' restarts and reloads to add it back.
+      partOf = [ "nftables.service" ];
+      unitConfig.ReloadPropagatedFrom = [ "nftables.service" ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
       };
       enableStrictShellChecks = true;
+      # WHY: the script is idempotent (it replaces the flowtable and its rules
+      # in one transaction), so a reload is the same run.
+      reload = config.systemd.services.router-firewall-flowtable.script;
       script =
         let
           flowIfaces = filter (iface: !(elem iface cfg.flowtable.excludeInterfaces)) (
