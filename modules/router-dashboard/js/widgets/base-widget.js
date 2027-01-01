@@ -141,7 +141,7 @@ class BaseWidget {
    * Helper to fetch from API
    */
   async fetchAPI(endpoint) {
-    const response = await fetch(`/api${endpoint}`);
+    const response = await window.pollFetch(`/api${endpoint}`);
     if (!response.ok) {
       throw new Error(`API error: ${response.status}`);
     }

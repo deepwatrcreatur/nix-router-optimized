@@ -1284,6 +1284,42 @@ in {
       };
     };
 
+    attention = {
+      diskPaths = mkOption {
+        type = types.listOf types.str;
+        default = [ "/" "/var" "/nix" ];
+        example = [ "/" "/var/lib" ];
+        description = ''
+          Paths whose filesystem gets a banner when it is fuller than
+          `diskThresholdPercent`. Paths on one filesystem are reported once;
+          a missing path is skipped.
+        '';
+      };
+
+      diskThresholdPercent = mkOption {
+        type = types.ints.between 50 99;
+        default = 90;
+        description = "Used-space percentage (as `df` counts it) at which a disk banner appears.";
+      };
+
+      certificateFiles = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "/var/lib/acme/router.example.net/cert.pem" ];
+        description = ''
+          PEM certificate files to warn about before they expire. The
+          dashboard user must be able to read them; an unreadable file gets
+          its own banner.
+        '';
+      };
+
+      certificateWarningDays = mkOption {
+        type = types.ints.positive;
+        default = 14;
+        description = "Days before a certificate's expiry at which its banner appears.";
+      };
+    };
+
     cloudflareTokenFile = mkOption {
       type = types.nullOr types.str;
       default =
@@ -1379,6 +1415,10 @@ in {
           DASHBOARD_TOP_TALKERS_STATE_FILE = topTalkersStateFile;
           # WHY: with router-ha, VRRP transitions come from its structured
           # events (with the reason); keepalived's own lines are the fallback.
+          DASHBOARD_ATTENTION_DISK_PATHS = builtins.toJSON cfg.attention.diskPaths;
+          DASHBOARD_ATTENTION_DISK_THRESHOLD = toString cfg.attention.diskThresholdPercent;
+          DASHBOARD_ATTENTION_CERT_FILES = builtins.toJSON cfg.attention.certificateFiles;
+          DASHBOARD_ATTENTION_CERT_DAYS = toString cfg.attention.certificateWarningDays;
           DASHBOARD_HA_EVENTS = if config.services.router-ha.enable or false then "1" else "0";
           DASHBOARD_CLOUDFLARE_TOKEN_FILE = if cfg.cloudflareTokenFile != null then cfg.cloudflareTokenFile else "";
           TECHNITIUM_URL = "http://localhost:5380";
@@ -1437,6 +1477,9 @@ in {
             "/run/router-dashboard"
           ]
           ++ lib.optional (config.services.router-clat.enable or false) "/run/router-clat"
+          # WHY: "-" so a certificate not issued yet gets an "unreadable"
+          # banner instead of stopping the dashboard from starting.
+          ++ map (path: "-${path}") cfg.attention.certificateFiles
           ++ lib.optional (dashboardMutationAuthTokenFile != null) dashboardMutationAuthTokenFile
           ++ lib.optional (cfg.cloudflareTokenFile != null) cfg.cloudflareTokenFile;
         };
@@ -1449,6 +1492,7 @@ in {
           coreutils
           systemd
           iputils # for ping
+          openssl # certificate expiry for the attention banners
           fail2ban
           speedtest-cli # for speed tests
           wireguard-tools # for WireGuard peer status

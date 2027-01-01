@@ -31,7 +31,10 @@
         <button class="dashboard-tab" type="button" data-dashboard-tab="remote-admin">Remote Admin</button>
         <button class="dashboard-tab" type="button" data-dashboard-tab="tunnels">Tunnels</button>
       </nav>
-      <div class="sidebar-footer">nix-router-optimized / local control plane</div>
+      <div class="sidebar-footer">
+        <div class="poll-health" id="poll-health" data-state="unknown" aria-live="polite">Waiting for the first polls</div>
+        <div>nix-router-optimized / local control plane</div>
+      </div>
     </aside>
 
     <main class="dashboard-main">
@@ -63,6 +66,8 @@
             </div>
           </div>
         </header>
+
+        <div class="attention-banners" id="attention-banners" aria-label="Needs attention" hidden></div>
 
         <div class="dashboard-pages">
           <section class="dashboard-page is-active" id="dashboard-page-overview" data-dashboard-page="overview" aria-label="Overview dashboard">
@@ -99,6 +104,7 @@
   </div>
 
   <!-- Widget Scripts -->
+  <script src="/js/poll-health.js"></script>
   <script src="/js/widgets/base-widget.js"></script>
   <script src="/js/widgets/traffic-widget.js"></script>
   <script src="/js/widgets/history-chart-widget.js"></script>
@@ -128,6 +134,7 @@
   <script src="/js/widgets/topology-widget.js"></script>
   <script src="/js/widgets/top-talkers-widget.js"></script>
   <script src="/js/widgets/health-strip.js"></script>
+  <script src="/js/attention-banners.js"></script>
 
   <!-- Dashboard Configuration -->
   <script src="/js/config.js"></script>

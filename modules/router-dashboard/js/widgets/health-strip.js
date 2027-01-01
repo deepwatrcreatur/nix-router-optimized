@@ -41,7 +41,7 @@ class HealthStrip {
 
   async tick() {
     try {
-      const response = await fetch('/api/health/summary');
+      const response = await window.pollFetch('/api/health/summary');
       if (!response.ok) throw new Error(`API error: ${response.status}`);
       this.render(await response.json());
     } catch (error) {

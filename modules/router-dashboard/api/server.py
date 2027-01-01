@@ -16,6 +16,7 @@ import re
 import shlex
 import secrets
 import socket
+import ssl
 import ipaddress
 import time
 import urllib.request
@@ -651,6 +652,139 @@ def parse_networkd_dhcp_server_leases(description):
     return sorted(by_key.values(), key=lambda lease: (socket.inet_aton(lease['address']), lease['interface']))
 
 
+# Attention banners (/api/attention): conditions the operator has to act on,
+# which a quiet dashboard would otherwise hide. docs/router-dashboard.md#attention-banners
+ATTENTION_BOOTED_SYSTEM = os.environ.get('DASHBOARD_BOOTED_SYSTEM', '/run/booted-system')
+ATTENTION_CURRENT_SYSTEM = os.environ.get('DASHBOARD_CURRENT_SYSTEM', '/run/current-system')
+ATTENTION_DISK_PATHS = json.loads(os.environ.get('DASHBOARD_ATTENTION_DISK_PATHS', '["/"]'))
+ATTENTION_DISK_THRESHOLD = int(os.environ.get('DASHBOARD_ATTENTION_DISK_THRESHOLD', '90'))
+ATTENTION_CERT_FILES = json.loads(os.environ.get('DASHBOARD_ATTENTION_CERT_FILES', '[]'))
+ATTENTION_CERT_DAYS = int(os.environ.get('DASHBOARD_ATTENTION_CERT_DAYS', '14'))
+# The parts of a generation that only a reboot brings into use.
+BOOT_COMPONENTS = ('kernel', 'initrd', 'kernel-modules')
+DISK_CRITICAL_PERCENT = 98
+
+
+def reboot_needed_banner(booted, current):
+    """A banner when the running kernel, initrd or modules are not the current generation's."""
+    if not (os.path.isdir(booted) and os.path.isdir(current)):
+        return None
+    changed = []
+    for name in BOOT_COMPONENTS:
+        booted_path = os.path.join(booted, name)
+        current_path = os.path.join(current, name)
+        # GOTCHA: a generation without the link (a container) is not a change.
+        if not (os.path.lexists(booted_path) and os.path.lexists(current_path)):
+            continue
+        if os.path.realpath(booted_path) != os.path.realpath(current_path):
+            changed.append(name)
+    if not changed:
+        return None
+    return {
+        'id': 'reboot-needed',
+        'key': 'reboot-needed:' + os.path.realpath(current),
+        'severity': 'warning',
+        'title': 'Reboot needed',
+        'detail': f"The current generation has a new {', '.join(changed)}; the router still runs the booted one.",
+    }
+
+
+def disk_usage_percent(stat):
+    """Used space as df reports it: reserved blocks count as neither used nor free."""
+    used = stat.f_blocks - stat.f_bfree
+    usable = used + stat.f_bavail
+    return (used / usable * 100) if usable > 0 else 0.0
+
+
+def disk_banners(paths, threshold, statvfs=os.statvfs, device_of=lambda path: os.stat(path).st_dev):
+    """One banner per filesystem above the threshold; paths on one filesystem are reported once."""
+    banners = []
+    seen = set()
+    for path in paths:
+        try:
+            device = device_of(path)
+            stat = statvfs(path)
+        except OSError:
+            continue
+        if device in seen:
+            continue
+        seen.add(device)
+        percent = disk_usage_percent(stat)
+        if percent < threshold:
+            continue
+        free = stat.f_bavail * stat.f_frsize
+        banners.append({
+            'id': f'disk:{path}',
+            'key': f'disk:{path}',
+            'severity': 'critical' if percent >= DISK_CRITICAL_PERCENT else 'warning',
+            'title': f'Disk {path} is {percent:.0f}% full',
+            'detail': f'{free // (1024 * 1024)} MiB free; services that write state (Kea, the journal) fail when it fills.',
+        })
+    return banners
+
+
+def certificate_banner(path, not_after, now, warn_days):
+    """A banner for a certificate that expires within warn_days, or has expired."""
+    if not_after is None:
+        return {
+            'id': f'cert:{path}',
+            'key': f'cert-unreadable:{path}',
+            'severity': 'warning',
+            'title': 'Certificate unreadable',
+            'detail': f'{path} could not be read, so its expiry is unknown.',
+        }
+    days = (not_after - now) / 86400
+    if days > warn_days:
+        return None
+    expires = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(not_after))
+    return {
+        'id': f'cert:{path}',
+        'key': f'cert:{path}:{int(not_after)}',
+        'severity': 'critical' if days <= 0 else 'warning',
+        'title': 'Certificate expired' if days <= 0 else f'Certificate expires in {max(0, int(days))} days',
+        'detail': f'{path}: not valid after {expires}.',
+    }
+
+
+def read_certificate_not_after(path):
+    """The notAfter of the first certificate in a PEM file, as an epoch, or None."""
+    try:
+        result = subprocess.run(
+            ['openssl', 'x509', '-noout', '-enddate', '-in', path],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    line = result.stdout.strip()
+    if result.returncode != 0 or not line.startswith('notAfter='):
+        return None
+    try:
+        return float(ssl.cert_time_to_seconds(line.split('=', 1)[1]))
+    except ValueError:
+        return None
+
+
+def ha_alert_banner(alert_names):
+    """One banner for the router-ha Prometheus alerts that are firing."""
+    names = sorted({name for name in alert_names if name})
+    if not names:
+        return None
+    return {
+        'id': 'ha',
+        'key': 'ha:' + ','.join(names),
+        'severity': 'critical',
+        'title': 'HA pair needs attention',
+        'detail': 'Firing: ' + ', '.join(names) + '. See docs/router-ha-pair-guide.md for each alert.',
+    }
+
+
+SEVERITY_ORDER = {'critical': 0, 'warning': 1}
+
+
+def sort_banners(banners):
+    return sorted((b for b in banners if b), key=lambda b: (SEVERITY_ORDER.get(b['severity'], 9), b['id']))
+
+
 # Top talkers (/api/top-talkers): per-host LAN byte counts from the
 # router-dashboard-accounting nftables table, kept as hourly totals.
 TOP_TALKERS_ENABLED = os.environ.get('DASHBOARD_TOP_TALKERS', '0') == '1'
@@ -1266,6 +1400,8 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             self.handle_topology()
         elif path == '/api/top-talkers':
             self.handle_top_talkers(query)
+        elif path == '/api/attention':
+            self.handle_attention()
         elif path == '/api/inventory':
             self.handle_inventory()
         elif path == '/api/fail2ban/status':
@@ -2978,6 +3114,33 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             summary['prometheus'] = prometheus
             summary['generatedAt'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
             self.send_json(summary)
+        except Exception as e:
+            self.send_error_json(500, str(e))
+
+    def handle_attention(self):
+        """Banners for conditions that need the operator, most severe first."""
+        try:
+            banners = [reboot_needed_banner(ATTENTION_BOOTED_SYSTEM, ATTENTION_CURRENT_SYSTEM)]
+            banners += disk_banners(ATTENTION_DISK_PATHS, ATTENTION_DISK_THRESHOLD)
+            now = time.time()
+            for path in ATTENTION_CERT_FILES:
+                banners.append(certificate_banner(path, read_certificate_not_after(path), now, ATTENTION_CERT_DAYS))
+            errors = []
+            if HA_EVENTS_ENABLED and PROMETHEUS_URL:
+                try:
+                    firing = self.prometheus_api('query', {
+                        'query': 'ALERTS{alertstate="firing", alertname=~"RouterHa.+"}',
+                    })
+                    banners.append(ha_alert_banner(
+                        series.get('metric', {}).get('alertname', '') for series in firing
+                    ))
+                except (OSError, ValueError, urllib.error.URLError) as exc:
+                    errors.append(f'HA alerts unavailable: {exc}')
+            self.send_json({
+                'banners': sort_banners(banners),
+                'errors': errors,
+                'generatedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+            })
         except Exception as e:
             self.send_error_json(500, str(e))
 
