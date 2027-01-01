@@ -778,6 +778,17 @@ def ha_alert_banner(alert_names):
     }
 
 
+def ha_unavailable_banner(message):
+    """A banner when the HA alerts cannot be read: no HA banner is not the same as a healthy pair."""
+    return {
+        'id': 'ha',
+        'key': 'ha-unavailable',
+        'severity': 'warning',
+        'title': 'HA alert state unknown',
+        'detail': f'The router-ha alerts could not be read from Prometheus ({message}), so a failing pair would not show here.',
+    }
+
+
 SEVERITY_ORDER = {'critical': 0, 'warning': 1}
 
 
@@ -3125,7 +3136,6 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
             now = time.time()
             for path in ATTENTION_CERT_FILES:
                 banners.append(certificate_banner(path, read_certificate_not_after(path), now, ATTENTION_CERT_DAYS))
-            errors = []
             if HA_EVENTS_ENABLED and PROMETHEUS_URL:
                 try:
                     firing = self.prometheus_api('query', {
@@ -3135,10 +3145,9 @@ class RouterAPIHandler(http.server.SimpleHTTPRequestHandler):
                         series.get('metric', {}).get('alertname', '') for series in firing
                     ))
                 except (OSError, ValueError, urllib.error.URLError) as exc:
-                    errors.append(f'HA alerts unavailable: {exc}')
+                    banners.append(ha_unavailable_banner(str(exc)))
             self.send_json({
                 'banners': sort_banners(banners),
-                'errors': errors,
                 'generatedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
             })
         except Exception as e:

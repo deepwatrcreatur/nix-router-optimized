@@ -377,6 +377,7 @@ polled every minute, most severe first:
 | Reboot needed | `/run/current-system`'s `kernel`, `initrd` or `kernel-modules` is not the booted generation's (`/run/booted-system`) | warning |
 | Disk *path* is N% full | a filesystem in `attention.diskPaths` is at or above `diskThresholdPercent` | warning; critical from 98% |
 | HA pair needs attention | router-ha is on and a `RouterHa*` Prometheus alert is firing (peer down, sync stale, dual MASTER, ...) | critical |
+| HA alert state unknown | router-ha is on and Prometheus did not answer the alert query | warning |
 | Certificate expires in N days / expired / unreadable | a file in `attention.certificateFiles` expires within `certificateWarningDays`, has expired, or cannot be read | warning; critical once expired |
 
 ```nix
@@ -394,26 +395,32 @@ services.router-dashboard.attention = {
   Kea can no longer write leases.
 - **HA.** The banner reuses the alert rules of
   `services.router-alerting.haRules`, so it needs the router's Prometheus
-  (`prometheusUrl`) and those rules. Without them there is no HA banner.
+  (`prometheusUrl`) and those rules. If Prometheus does not answer, an
+  "HA alert state unknown" warning takes the HA banner's place, since no
+  banner would otherwise read as a healthy pair.
 - **Certificates.** Read with `openssl x509 -enddate`. The dashboard runs as
   `router-dashboard`, so the file must be readable by it (for ACME, add the
   user to the certificate's group). Caddy's own certificates are not read:
   they live in Caddy's private state directory and Caddy renews them itself.
 - **Dismissing.** Dismiss hides a banner in this browser for 24 hours, or
   until the condition changes: a newer generation, a renewed certificate
-  or another set of HA alerts is a new banner.
+  or another set of HA alerts is a new banner. An unchanged set of banners
+  is not redrawn at each poll, so a focused Dismiss button keeps focus.
 
 ### Poll health footer
 
 The sidebar footer says whether the dashboard's own polls are answering, so
 a widget that stopped updating is not mistaken for a quiet network. Every
-poll goes through `pollFetch` (`js/poll-health.js`), which keeps the last
-result per endpoint (the path without its query string):
+poll goes through `pollJSON` (`js/poll-health.js`), which keeps the last
+result per endpoint (the path without its query string). A poll has
+answered only once its JSON body has been parsed:
 
 - **All polls healthy** (green) when every endpoint's last poll succeeded.
 - **Amber**, naming the endpoint, when its last poll failed (an HTTP error
-  or no connection) or a request has been open for over 30 s (stale). The
-  tooltip lists every failing endpoint and its error.
+  no connection, or a body that did not parse) or its oldest open request
+  has been waiting for over 30 s (stale). Widgets sharing an endpoint
+  overlap their polls; a finished one does not keep the endpoint stale.
+  The tooltip lists every failing endpoint and its error.
 - An endpoint nothing has polled for 5 minutes is forgotten.
 
 On-demand requests (search, service control, logs) are not polls and are
@@ -466,7 +473,7 @@ not counted.
   Node, the poll-health states, the footer and banner dismissal.
 - `router-dashboard-attention-eval`: the defaults, the certificate files in
   `ReadOnlyPaths`, and the script order that puts every poll through
-  `pollFetch`.
+  `pollJSON`.
 - `vm-router-dashboard-attention`: a booted generation with another kernel asks
   for a reboot, a filling tmpfs warns once and then turns critical, and a
   certificate three days from expiry warns while a year-long one is quiet.

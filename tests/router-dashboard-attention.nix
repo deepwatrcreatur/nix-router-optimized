@@ -57,17 +57,17 @@ in
           message = "Certificate files reach the API server, optional in ReadOnlyPaths so a missing one cannot stop the unit, with openssl on its PATH.";
         }
         {
-          # INVARIANT: poll-health.js defines window.pollFetch before any
+          # INVARIANT: poll-health.js defines window.pollJSON before any
           # widget polls, so every poll is counted in the footer.
           assertion = lib.hasInfix ''<script src="/js/poll-health.js"></script>
   <script src="/js/widgets/base-widget.js"></script>'' dashboardIndex
             && lib.hasInfix ''<script src="/js/attention-banners.js"></script>'' dashboardIndex
             && lib.hasInfix ''id="attention-banners"'' dashboardIndex
             && lib.hasInfix ''id="poll-health"'' dashboardIndex
-            && lib.hasInfix "window.pollFetch(`/api\${endpoint}`)" baseWidget
+            && lib.hasInfix "window.pollJSON(`/api\${endpoint}`)" baseWidget
             && lib.hasInfix "new AttentionBanners(" dashboardMain
             && lib.hasInfix "new PollHealthFooter(window.pollHealth" dashboardMain;
-          message = "index.html must load the banners and poll-health footer, and BaseWidget must poll through pollFetch.";
+          message = "index.html must load the banners and poll-health footer, and BaseWidget must poll through pollJSON.";
         }
       ];
     })

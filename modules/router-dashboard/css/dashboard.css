@@ -4105,11 +4105,14 @@ a.health-item:focus-visible {
 }
 
 /* Poll health (sidebar footer) */
+/* WHY: the footer's own pale, translucent colour is too faint for a status
+   line on the light sidebar; the theme's text tokens hold contrast in both. */
 .poll-health {
   display: flex;
   align-items: center;
   gap: 6px;
   margin-bottom: 6px;
+  color: var(--text-secondary);
 }
 
 .poll-health::before {
@@ -4122,5 +4125,5 @@ a.health-item:focus-visible {
 }
 
 .poll-health[data-state="green"]::before { background: var(--accent-green); }
-.poll-health[data-state="amber"] { color: var(--accent-yellow); }
+.poll-health[data-state="amber"] { color: var(--text-primary); font-weight: 600; }
 .poll-health[data-state="amber"]::before { background: var(--accent-yellow); }

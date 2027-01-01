@@ -14,6 +14,7 @@ class AttentionBanners {
     this.dismissForMs = 24 * 60 * 60 * 1000;
     this.element = null;
     this.banners = [];
+    this.renderedSignature = null;
   }
 
   escapeHtml(value) {
@@ -80,9 +81,7 @@ class AttentionBanners {
 
   async tick() {
     try {
-      const response = await window.pollFetch('/api/attention');
-      if (!response.ok) throw new Error(`API error: ${response.status}`);
-      const data = await response.json();
+      const data = await window.pollJSON('/api/attention');
       this.banners = Array.isArray(data.banners) ? data.banners : [];
     } catch {
       // The poll-health footer reports the failing endpoint; keep the last banners.
@@ -93,6 +92,11 @@ class AttentionBanners {
   render() {
     if (!this.element) return;
     const banners = this.visibleBanners();
+    // WHY: an unchanged set is not rebuilt, so a focused Dismiss button
+    // keeps its focus across polls.
+    const signature = JSON.stringify(banners);
+    if (signature === this.renderedSignature) return;
+    this.renderedSignature = signature;
     this.element.hidden = banners.length === 0;
     this.element.innerHTML = banners.map(banner => `
       <div class="attention-banner" data-severity="${this.escapeHtml(banner.severity)}" data-banner-id="${this.escapeHtml(banner.id)}" role="${banner.severity === 'critical' ? 'alert' : 'status'}">

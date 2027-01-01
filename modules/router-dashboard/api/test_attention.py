@@ -126,6 +126,14 @@ class HaAndOrderTests(unittest.TestCase):
         self.assertEqual(banner["detail"].count("RouterHaPeerDown"), 1)
         self.assertEqual(banner["key"], "ha:RouterHaConntrackSyncStale,RouterHaPeerDown")
 
+    def test_unreadable_alerts_are_a_banner_of_their_own(self):
+        banner = server.ha_unavailable_banner("connection refused")
+        self.assertEqual(banner["id"], "ha")
+        self.assertEqual(banner["severity"], "warning")
+        self.assertIn("connection refused", banner["detail"])
+        # Dismissing "unknown" must not hide the alerts once they are readable.
+        self.assertNotEqual(banner["key"], server.ha_alert_banner(["RouterHaPeerDown"])["key"])
+
     def test_critical_first_and_none_dropped(self):
         banners = server.sort_banners([
             None,

@@ -519,8 +519,7 @@ class Dashboard {
    */
   async updateHeader() {
     try {
-      const response = await window.pollFetch('/api/system/status');
-      const data = await response.json();
+      const data = await window.pollJSON('/api/system/status');
 
       document.getElementById('hostname').textContent = data.hostname || 'Router';
       document.getElementById('uptime').textContent = data.uptime || '--';
