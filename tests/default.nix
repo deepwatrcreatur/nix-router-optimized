@@ -93,6 +93,10 @@ let
     inherit self eval lib pkgs;
   };
 
+  routerDashboardAttentionChecks = import ./router-dashboard-attention.nix {
+    inherit self eval lib pkgs;
+  };
+
   routerSecretFileChecks = import ./router-secret-files.nix {
     inherit self lib eval;
   };
@@ -428,6 +432,7 @@ let
   vm-router-dashboard-health = import ./vm/router-dashboard-health.nix { inherit self lib pkgs; };
   vm-router-dashboard-networkd-leases = import ./vm/router-dashboard-networkd-leases.nix { inherit self lib pkgs; };
   vm-router-dashboard-top-talkers = import ./vm/router-dashboard-top-talkers.nix { inherit self lib pkgs; };
+  vm-router-dashboard-attention = import ./vm/router-dashboard-attention.nix { inherit self lib pkgs; };
   vm-router-firewall-flowtable-reload = import ./vm/router-firewall-flowtable-reload.nix { inherit self lib pkgs; };
   vm-router-security-hardened = vmSecurityHardenedCheck;
   vm-router-ha-wan-health = vmHaWanHealthCheck;
@@ -580,6 +585,7 @@ let
 // routerDashboardInventoryChecks
 // routerDashboardHealthChecks
 // routerDashboardTopTalkersChecks
+// routerDashboardAttentionChecks
 // routerSecretFileChecks
 // routerDashboardFirewallChecks
 // routerDashboardServiceControlChecks

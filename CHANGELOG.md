@@ -10,6 +10,15 @@ here (see [`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ### Added
 
+- Attention banners above every dashboard page: reboot needed (booted
+  kernel, initrd or modules differ from the current generation), a disk
+  above `attention.diskThresholdPercent`, firing router-ha alerts and
+  certificates in `attention.certificateFiles` near expiry. Dismissing one
+  snoozes it for a day or until the condition changes. A sidebar footer
+  says whether every API poll is answering, or which endpoint is failing
+  or stale. Docs: `docs/router-dashboard.md#attention-banners`. Checks:
+  `router-dashboard-attention-{unit-tests,eval}` and
+  `vm-router-dashboard-attention`.
 - Top talkers on the dashboard's Clients page: LAN hosts ranked by bytes
   over 24h, counted by MAC in a `netdev` nftables table that also sees
   flowtable-offloaded flows. Opt-in with

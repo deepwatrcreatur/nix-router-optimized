@@ -90,8 +90,7 @@ class SpeedtestWidget extends BaseWidget {
 
   async checkRunningTest() {
     try {
-      const response = await fetch('/api/speedtest/status');
-      const data = await response.json();
+      const data = await window.pollJSON('/api/speedtest/status');
 
       if (data.running) {
         this.isRunning = true;
@@ -141,8 +140,7 @@ class SpeedtestWidget extends BaseWidget {
 
   async pollStatus() {
     try {
-      const response = await fetch('/api/speedtest/status');
-      const data = await response.json();
+      const data = await window.pollJSON('/api/speedtest/status');
 
       if (data.error && !data.running) {
         this.showError(data.error);

@@ -130,9 +130,9 @@ from module names alone.
 ### Dashboard docs
 
 - [`router-dashboard.md`](./router-dashboard.md) — Network map, Overview health strip,
-- [`router-dashboard.md`](./router-dashboard.md) — Network map, Overview health strip,
-  Clients page, activity feed, history charts, networkd DHCP leases, search
-  and top talkers: what each figure means and where it comes from
+  Clients page, activity feed, history charts, networkd DHCP leases, search,
+  top talkers, attention banners and the poll-health footer: what each
+  figure means and where it comes from
 - [`IMPLEMENTATION-STATUS.md`](./IMPLEMENTATION-STATUS.md) — dashboard/status
   implementation snapshot
 - [`DASHBOARD-ENHANCEMENT-PLAN.md`](./DASHBOARD-ENHANCEMENT-PLAN.md) — dashboard

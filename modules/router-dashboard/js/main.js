@@ -32,6 +32,7 @@ class Dashboard {
     this.bindLayoutControls();
     this.bindSearchControls();
     this.initHealthStrip();
+    this.initAttention();
 
     // Start header update interval
     setInterval(() => this.updateHeader(), 30000);
@@ -291,6 +292,13 @@ class Dashboard {
     this.renderWidget('tunnels', tunnels);
   }
 
+  initAttention() {
+    this.attention = new AttentionBanners({ selector: '#attention-banners', refreshInterval: 60000 });
+    this.attention.start();
+    this.pollFooter = new PollHealthFooter(window.pollHealth, { selector: '#poll-health' });
+    this.pollFooter.start();
+  }
+
   initHealthStrip() {
     const prometheusLink = (this.config.links || []).find(link => /prometheus/i.test(`${link.label} ${link.url}`) && link.url);
     this.healthStrip = new HealthStrip({
@@ -511,8 +519,7 @@ class Dashboard {
    */
   async updateHeader() {
     try {
-      const response = await fetch('/api/system/status');
-      const data = await response.json();
+      const data = await window.pollJSON('/api/system/status');
 
       document.getElementById('hostname').textContent = data.hostname || 'Router';
       document.getElementById('uptime').textContent = data.uptime || '--';
