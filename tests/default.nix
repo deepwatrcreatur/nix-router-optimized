@@ -428,6 +428,7 @@ let
   vm-router-dashboard-health = import ./vm/router-dashboard-health.nix { inherit self lib pkgs; };
   vm-router-dashboard-networkd-leases = import ./vm/router-dashboard-networkd-leases.nix { inherit self lib pkgs; };
   vm-router-dashboard-top-talkers = import ./vm/router-dashboard-top-talkers.nix { inherit self lib pkgs; };
+  vm-router-firewall-flowtable-reload = import ./vm/router-firewall-flowtable-reload.nix { inherit self lib pkgs; };
   vm-router-security-hardened = vmSecurityHardenedCheck;
   vm-router-ha-wan-health = vmHaWanHealthCheck;
   vm-router-technitium-zone-ha = vmTechnitiumZoneHaCheck;

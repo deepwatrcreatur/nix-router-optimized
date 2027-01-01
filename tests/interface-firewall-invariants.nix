@@ -125,6 +125,14 @@ in
           lib.hasInfix "nft -f \"$transaction_file\"" config.systemd.services.router-firewall-flowtable.script;
         message = "router-firewall flowtable helper should apply stale-rule deletion and insertion in a single nft transaction.";
       }
+      {
+        assertion =
+          let unit = config.systemd.services.router-firewall-flowtable; in
+          lib.elem "nftables.service" unit.partOf
+          && lib.elem "nftables.service" unit.unitConfig.ReloadPropagatedFrom
+          && unit.serviceConfig ? ExecReload;
+        message = "router-firewall flowtable helper must follow nftables restarts and reloads, whose `flush ruleset` drops the flowtable.";
+      }
     ])
   ];
 
